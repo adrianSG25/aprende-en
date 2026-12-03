@@ -20,6 +20,11 @@ import {
 import { GameProgress } from '../types/streetGame';
 import { fetchOnlineEpisodeData, TVEpisodeInfo } from '../services/tvEpisodeService';
 import {
+  searchOnlineSongCandidates,
+  fetchOnlineSongLyrics,
+  SongLyricsInfo
+} from '../services/songLyricsService';
+import {
   Tv,
   Film,
   Music,
@@ -218,6 +223,9 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
   const handleSelectMediaType = (type: 'series' | 'movie' | 'song') => {
     setMediaType(type);
     setDetectedOnlineInfo(null);
+    setDetectedSongLyrics(null);
+    setSongCandidates([]);
+    setLyricsSearchMiss(false);
     if (type === 'movie') {
       if (!episodeOrPart.trim() || episodeOrPart.includes('Temporada') || episodeOrPart === 'Canción completa') {
         setEpisodeOrPart('Película completa');
@@ -239,9 +247,15 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
     }
   };
 
-  // Estados para búsqueda de datos oficiales en tiempo real
+  // Estados para búsqueda de datos oficiales en tiempo real (series TVMaze / canciones LRCLIB)
   const [detectedOnlineInfo, setDetectedOnlineInfo] = useState<TVEpisodeInfo | null>(null);
   const [isSearchingOnline, setIsSearchingOnline] = useState(false);
+  const [detectedSongLyrics, setDetectedSongLyrics] = useState<SongLyricsInfo | null>(null);
+  const [songCandidates, setSongCandidates] = useState<SongLyricsInfo[]>([]);
+  const [isSearchingLyrics, setIsSearchingLyrics] = useState(false);
+  const [lyricsSearchMiss, setLyricsSearchMiss] = useState(false);
+  const [isFetchingCorrectionLyrics, setIsFetchingCorrectionLyrics] = useState(false);
+  const [correctionFetchError, setCorrectionFetchError] = useState<string | null>(null);
 
   // Estados de generación
   const [isGenerating, setIsGenerating] = useState(false);
@@ -281,6 +295,9 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
     setEpisodeOrPart(preset.episode);
     setUserNotes(preset.notes);
     setDetectedOnlineInfo(null);
+    setDetectedSongLyrics(null);
+    setSongCandidates([]);
+    setLyricsSearchMiss(false);
   };
 
   // Buscar sinopsis oficial del episodio en tiempo real (TVMaze)
@@ -298,6 +315,51 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
       console.warn('Error al buscar en vivo:', err);
     } finally {
       setIsSearchingOnline(false);
+    }
+  };
+
+  // Buscar letra real de la canción en tiempo real (LRCLIB)
+  const handleSearchOnlineLyrics = async () => {
+    if (!mediaTitle.trim()) return;
+    setIsSearchingLyrics(true);
+    setLyricsSearchMiss(false);
+    setGenerationError(null);
+    try {
+      const candidates = await searchOnlineSongCandidates(mediaTitle.trim(), 4);
+      setSongCandidates(candidates);
+      if (candidates.length > 0) {
+        setDetectedSongLyrics(candidates[0]);
+      } else {
+        setDetectedSongLyrics(null);
+        setLyricsSearchMiss(true);
+      }
+    } catch (err) {
+      console.warn('Error al buscar letra en vivo:', err);
+      setDetectedSongLyrics(null);
+      setLyricsSearchMiss(true);
+    } finally {
+      setIsSearchingLyrics(false);
+    }
+  };
+
+  // Buscar letra real para rellenar el cajón de corrección de la sesión activa
+  const handleFetchLyricsForCorrection = async () => {
+    if (!activeSession) return;
+    setIsFetchingCorrectionLyrics(true);
+    setCorrectionFetchError(null);
+    try {
+      const song = await fetchOnlineSongLyrics(activeSession.mediaTitle);
+      if (song) {
+        setCorrectionNotes(song.plainLyrics);
+      } else {
+        setCorrectionFetchError(
+          'No se encontró la letra en LRCLIB para ese título. Pégala manualmente abajo para regenerar sin errores.'
+        );
+      }
+    } catch {
+      setCorrectionFetchError('No se pudo conectar con LRCLIB. Pega la letra manualmente abajo.');
+    } finally {
+      setIsFetchingCorrectionLyrics(false);
     }
   };
 
@@ -323,7 +385,8 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
         mediaType,
         finalEpisodeOrPart,
         userNotes.trim(),
-        detectedOnlineInfo
+        detectedOnlineInfo,
+        detectedSongLyrics
       );
       const updatedList = saveMediaSession(session);
       setSavedSessions(updatedList);
@@ -381,13 +444,18 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
     }
   };
 
-  // Regenerar la sesión obligando a la IA a seguir la trama real del usuario
+  // Regenerar la sesión obligando a la IA a seguir la trama o letra real del usuario
   const handleRegenerateWithCorrection = async () => {
-    if (!activeSession) return;
+    if (!activeSession || !correctionNotes.trim()) return;
     setIsRegeneratingCorrection(true);
     setGenerationError(null);
+    setCorrectionFetchError(null);
 
-    const fullCorrectionInstruction = `CORRECCIÓN URGENTE DEL USUARIO: La trama previa fue errónea o mezcló personajes de otra película o temporada no estrenada. Utiliza OBLIGATORIAMENTE esta información real del episodio: "${correctionNotes}". No inventes otros personajes ajenos a esto.`;
+    const trimmedCorrection = correctionNotes.trim();
+    const isSong = activeSession.mediaType === 'song';
+    const fullCorrectionInstruction = isSong
+      ? trimmedCorrection
+      : `CORRECCIÓN URGENTE DEL USUARIO: La trama previa fue errónea o mezcló personajes de otra película o temporada no estrenada. Utiliza OBLIGATORIAMENTE esta información real: "${trimmedCorrection}". No inventes otros personajes ajenos a esto.`;
 
     try {
       const session = await generateMediaAnalysisWithAI(
@@ -683,6 +751,9 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
               onChange={(e) => {
                 setMediaTitle(e.target.value);
                 setDetectedOnlineInfo(null);
+                setDetectedSongLyrics(null);
+                setSongCandidates([]);
+                setLyricsSearchMiss(false);
               }}
               placeholder={
                 mediaType === 'series'
@@ -772,6 +843,100 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
             <p className="text-xs text-[var(--ink)] leading-relaxed italic bg-[var(--surface)] p-2.5 rounded-lg">
               "{detectedOnlineInfo.summary}"
             </p>
+          </div>
+        )}
+
+        {/* Búsqueda de letra real en tiempo real para canciones */}
+        {mediaType === 'song' && (
+          <div className="inset-well p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <Music className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+              <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                Al analizar se busca la letra real automáticamente; también puedes previsualizarla y elegir la versión exacta antes.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleSearchOnlineLyrics}
+              disabled={isSearchingLyrics || !mediaTitle.trim()}
+              className="btn btn-soft btn-sm shrink-0 self-start sm:self-center"
+            >
+              {isSearchingLyrics ? (
+                <>
+                  <RotateCcw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Buscando letra…</span>
+                </>
+              ) : (
+                <>
+                  <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Buscar letra real</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* Letra real encontrada en LRCLIB */}
+        {mediaType === 'song' && detectedSongLyrics && (
+          <div
+            aria-live="polite"
+            className="p-4 rounded-xl bg-[var(--pine-soft)] border border-[var(--pine-border)] text-[var(--ink)] text-xs sm:text-sm space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold flex items-center gap-1.5 text-[var(--pine)]">
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Letra real encontrada: "{detectedSongLyrics.trackName}" — {detectedSongLyrics.artistName}
+                </span>
+              </span>
+              {detectedSongLyrics.albumName && (
+                <span className="text-xs font-mono text-[var(--pine)] px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--pine-border)]">
+                  {detectedSongLyrics.albumName}
+                </span>
+              )}
+            </div>
+
+            <p className="text-xs text-[var(--ink)] leading-relaxed italic bg-[var(--surface)] p-2.5 rounded-lg whitespace-pre-line line-clamp-3">
+              {detectedSongLyrics.plainLyrics.split('\n').slice(0, 3).join('\n')}
+            </p>
+
+            {songCandidates.length > 1 && (
+              <div className="space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--pine)] block">
+                  ¿No es esa versión? Elige otro resultado:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {songCandidates.map((cand) => {
+                    const active = cand.id === detectedSongLyrics.id;
+                    return (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        onClick={() => setDetectedSongLyrics(cand)}
+                        className={`btn btn-sm text-xs ${active ? 'btn-pine' : 'btn-secondary'}`}
+                      >
+                        <span>
+                          {cand.trackName} — {cand.artistName}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Aviso si LRCLIB no encontró la canción */}
+        {mediaType === 'song' && lyricsSearchMiss && !detectedSongLyrics && (
+          <div
+            aria-live="polite"
+            className="p-3.5 rounded-xl bg-[var(--brass-soft)] border border-[var(--brass-border)] text-[var(--ink)] text-xs flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-[var(--brass)] shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              No se encontró coincidencia exacta en LRCLIB. Puedes pegar la letra abajo en el cuadro de notas (o usar una clave de Gemini, que intenta verificarla por búsqueda web).
+            </span>
           </div>
         )}
 
@@ -941,16 +1106,38 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
           {/* Header y sinopsis de la Sesión Activa */}
           <section className="card p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]">
-                {renderMediaTypeIcon(activeSession.mediaType)}
-                <span>
-                  {activeSession.mediaType === 'series'
-                    ? 'Serie de TV'
-                    : activeSession.mediaType === 'movie'
-                    ? 'Película'
-                    : 'Canción'}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]">
+                  {renderMediaTypeIcon(activeSession.mediaType)}
+                  <span>
+                    {activeSession.mediaType === 'series'
+                      ? 'Serie de TV'
+                      : activeSession.mediaType === 'movie'
+                      ? 'Película'
+                      : 'Canción'}
+                  </span>
                 </span>
-              </span>
+                {activeSession.sourceStatus && (
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
+                      activeSession.sourceStatus === 'verified_lyrics' ||
+                      activeSession.sourceStatus === 'user_lyrics' ||
+                      activeSession.sourceStatus === 'verified_tv'
+                        ? 'bg-[var(--pine-soft)] text-[var(--pine)] border-[var(--pine-border)]'
+                        : activeSession.sourceStatus === 'web_search'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]'
+                        : 'bg-[var(--brass-soft)] text-[var(--brass)] border-[var(--brass-border)]'
+                    }`}
+                  >
+                    {activeSession.sourceStatus === 'unverified' ? (
+                      <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{activeSession.sourceLabel}</span>
+                  </span>
+                )}
+              </div>
               <span className="text-xs font-mono text-[var(--ink-muted)] tabular-nums">
                 {new Date(activeSession.createdAt).toLocaleDateString('es-ES')}
               </span>
@@ -1067,6 +1254,16 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
               </div>
             )}
 
+            {/* Aviso si la canción se generó sin letra verificada */}
+            {activeSession.mediaType === 'song' && activeSession.sourceStatus === 'unverified' && (
+              <div className="p-3.5 rounded-xl bg-[var(--brass-soft)] border border-[var(--brass-border)] text-xs text-[var(--ink)] flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-[var(--brass)] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Esta canción se analizó sin una letra real confirmada. Si ves algún fallo, pulsa <strong>"¿La IA ha fallado en la letra o sentido? Corregir aquí"</strong> para buscar o pegar la letra exacta.
+                </span>
+              </div>
+            )}
+
             {/* Acciones de la sesión */}
             <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
               <button
@@ -1107,7 +1304,9 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
                   <div className="flex items-center gap-2">
                     <Wrench className="w-4 h-4 text-[var(--brass)] shrink-0" aria-hidden="true" />
                     <h4 className="font-display font-bold text-[var(--ink)] text-sm sm:text-base">
-                      Corregir la trama para la IA
+                      {activeSession.mediaType === 'song'
+                        ? 'Corregir con la letra real de la canción'
+                        : 'Corregir la trama para la IA'}
                     </h4>
                   </div>
                   <button
@@ -1120,75 +1319,118 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
                   </button>
                 </div>
 
-                <p className="text-xs text-[var(--ink)] leading-relaxed">
-                  Las IAs pueden mezclar películas y series con el mismo título (como <em>The Gentlemen</em> de Netflix de 2024 frente a la película de 2019). Indica los personajes o hechos reales y se regenerará el ejercicio completo.
-                </p>
+                {activeSession.mediaType === 'song' ? (
+                  <>
+                    <p className="text-xs text-[var(--ink)] leading-relaxed">
+                      Si la IA inventó el sentido o palabras que no aparecen en la canción, busca la letra real en LRCLIB o pégala abajo para regenerar todo desde la letra auténtica.
+                    </p>
 
-                <div className="space-y-1.5">
-                  <span className="text-xs font-semibold text-[var(--brass)] block">
-                    Aclaraciones rápidas sugeridas
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCorrectionNotes(
-                          'The Gentlemen Temporada 2, Episodio 2 ("There\'s a Rat in the Kitchen"): Eddie Horniman viaja a Milán junto a Susie Glass para cerrar un acuerdo arriesgado con el capo de la mafia italiana Marco Moretti, mientras en Inglaterra Freddy lidia con problemas y tensiones.'
-                        )
-                      }
-                      className="btn btn-secondary btn-sm text-xs"
-                    >
-                      The Gentlemen T2 E2: Milán con Marco Moretti
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCorrectionNotes(
-                          'The Gentlemen Temporada 2, Episodio 1 ("The Road to Kingdom"): Eddie Horniman organiza una cacería de alto riesgo en la mansión Halstead con mafiosos italianos y un jeque para expandir el imperio a Europa.'
-                        )
-                      }
-                      className="btn btn-secondary btn-sm text-xs"
-                    >
-                      The Gentlemen T2 E1: Cacería con Eddie
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCorrectionNotes(
-                          'Es la serie de Netflix (Guy Ritchie) protagonizada por Eddie Horniman (Theo James), Susie Glass (Kaya Scodelario) y Freddy Horniman. No es la película de 2019 de Mickey Pearson.'
-                        )
-                      }
-                      className="btn btn-secondary btn-sm text-xs"
-                    >
-                      Serie de Netflix (Eddie y Susie)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCorrectionNotes(
-                          'Temporada 1 Episodio 2: Eddie intenta saldar la deuda de 8 millones de libras de su hermano Freddy con Tommy Dixon mientras Susie controla la granja de marihuana bajo la mansión.'
-                        )
-                      }
-                      className="btn btn-secondary btn-sm text-xs"
-                    >
-                      T1 E2: Deuda de Freddy con Tommy Dixon
-                    </button>
-                  </div>
-                </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleFetchLyricsForCorrection}
+                        disabled={isFetchingCorrectionLyrics}
+                        className="btn btn-secondary btn-sm text-xs"
+                      >
+                        {isFetchingCorrectionLyrics ? (
+                          <>
+                            <RotateCcw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            <span>Buscando letra en LRCLIB…</span>
+                          </>
+                        ) : (
+                          <>
+                            <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Buscar letra automática (LRCLIB)</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {correctionFetchError && (
+                      <p className="text-xs text-[var(--crimson)] font-medium bg-[var(--crimson-soft)] p-2.5 rounded-lg border border-[var(--crimson-border)]">
+                        {correctionFetchError}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs text-[var(--ink)] leading-relaxed">
+                      Las IAs pueden mezclar películas y series con el mismo título (como <em>The Gentlemen</em> de Netflix de 2024 frente a la película de 2019). Indica los personajes o hechos reales y se regenerará el ejercicio completo.
+                    </p>
+
+                    <div className="space-y-1.5">
+                      <span className="text-xs font-semibold text-[var(--brass)] block">
+                        Aclaraciones rápidas sugeridas
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCorrectionNotes(
+                              'The Gentlemen Temporada 2, Episodio 2 ("There\'s a Rat in the Kitchen"): Eddie Horniman viaja a Milán junto a Susie Glass para cerrar un acuerdo arriesgado con el capo de la mafia italiana Marco Moretti, mientras en Inglaterra Freddy lidia con problemas y tensiones.'
+                            )
+                          }
+                          className="btn btn-secondary btn-sm text-xs"
+                        >
+                          The Gentlemen T2 E2: Milán con Marco Moretti
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCorrectionNotes(
+                              'The Gentlemen Temporada 2, Episodio 1 ("The Road to Kingdom"): Eddie Horniman organiza una cacería de alto riesgo en la mansión Halstead con mafiosos italianos y un jeque para expandir el imperio a Europa.'
+                            )
+                          }
+                          className="btn btn-secondary btn-sm text-xs"
+                        >
+                          The Gentlemen T2 E1: Cacería con Eddie
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCorrectionNotes(
+                              'Es la serie de Netflix (Guy Ritchie) protagonizada por Eddie Horniman (Theo James), Susie Glass (Kaya Scodelario) y Freddy Horniman. No es la película de 2019 de Mickey Pearson.'
+                            )
+                          }
+                          className="btn btn-secondary btn-sm text-xs"
+                        >
+                          Serie de Netflix (Eddie y Susie)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCorrectionNotes(
+                              'Temporada 1 Episodio 2: Eddie intenta saldar la deuda de 8 millones de libras de su hermano Freddy con Tommy Dixon mientras Susie controla la granja de marihuana bajo la mansión.'
+                            )
+                          }
+                          className="btn btn-secondary btn-sm text-xs"
+                        >
+                          T1 E2: Deuda de Freddy con Tommy Dixon
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div className="space-y-1.5">
                   <label
                     htmlFor={correctionNotesId}
                     className="text-xs font-semibold text-[var(--ink)] block"
                   >
-                    Escribe o pega la trama real que viste
+                    {activeSession.mediaType === 'song'
+                      ? 'Pega aquí la letra real de la canción'
+                      : 'Escribe o pega la trama real que viste'}
                   </label>
                   <textarea
                     id={correctionNotesId}
-                    rows={3}
+                    rows={activeSession.mediaType === 'song' ? 5 : 3}
                     value={correctionNotes}
                     onChange={(e) => setCorrectionNotes(e.target.value)}
-                    placeholder="Ej: Salen Eddie Horniman y Susie Glass. Eddie descubre que bajo su mansión hay una granja oculta…"
+                    placeholder={
+                      activeSession.mediaType === 'song'
+                        ? 'Pega la letra en inglés (estrofas y estribillo)…'
+                        : 'Ej: Salen Eddie Horniman y Susie Glass. Eddie descubre que bajo su mansión hay una granja oculta…'
+                    }
                     className="input-field resize-y min-h-[88px]"
                   />
                 </div>
@@ -1202,12 +1444,20 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
                   {isRegeneratingCorrection ? (
                     <>
                       <RotateCcw className="w-4 h-4 animate-spin" aria-hidden="true" />
-                      <span>Regenerando sesión con la trama real…</span>
+                      <span>
+                        {activeSession.mediaType === 'song'
+                          ? 'Regenerando canción con la letra real…'
+                          : 'Regenerando sesión con la trama real…'}
+                      </span>
                     </>
                   ) : (
                     <>
                       <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                      <span>Regenerar sesión con esta trama real</span>
+                      <span>
+                        {activeSession.mediaType === 'song'
+                          ? 'Regenerar canción con esta letra real'
+                          : 'Regenerar sesión con esta trama real'}
+                      </span>
                     </>
                   )}
                 </button>

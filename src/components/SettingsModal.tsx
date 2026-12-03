@@ -179,6 +179,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
             <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
               Pega tu clave de Groq (<code className="font-mono text-[11px] bg-[var(--surface)] px-1.5 py-0.5 rounded border border-[var(--border)]">gsk_…</code>), Google Gemini (<code className="font-mono text-[11px] bg-[var(--surface)] px-1.5 py-0.5 rounded border border-[var(--border)]">AIza…</code>) u OpenAI (<code className="font-mono text-[11px] bg-[var(--surface)] px-1.5 py-0.5 rounded border border-[var(--border)]">sk-…</code>). Se guarda únicamente en tu dispositivo.
             </p>
+            <p className="text-[11px] text-[var(--ink-muted)] leading-relaxed">
+              Con Google Gemini (clave de Google AI Studio, gratis o con créditos de Google AI Pro/Ultra), la app también puede usar búsqueda web automática cuando no encuentra una letra o ficha en vivo.
+            </p>
           </div>
 
           <div>

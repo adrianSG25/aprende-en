@@ -1,5 +1,6 @@
 import { AIConfig, Exercise, Level, ExerciseCategory } from '../types';
 import { fetchOnlineEpisodeData, TVEpisodeInfo } from './tvEpisodeService';
+import { fetchOnlineSongLyrics, SongLyricsInfo } from './songLyricsService';
 
 const AI_CONFIG_KEY = 'engdrill_ai_config_v1';
 
@@ -153,10 +154,11 @@ export async function fetchAvailableModelsForKey(config: AIConfig): Promise<stri
         'gemini-3.8-flash',
         'gemini-3.5-flash-lite',
         'gemini-4-hydrogen',
-        'gemini-3.6-flash',
-        'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
         'gemini-4-argon',
+        'gemini-4-neon',
+        'gemini-3.6-flash',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
         'gemini-4-carbon'
       ];
 
@@ -262,12 +264,43 @@ function extractCleanJson(text: string): string {
   return withoutThink;
 }
 
-async function callLLMJson(systemPrompt: string, userPrompt: string, config: AIConfig): Promise<string> {
+interface LLMCallOptions {
+  temperature?: number;
+  useGoogleSearch?: boolean;
+  timeoutMs?: number;
+}
+
+interface LLMCallResult {
+  json: string;
+  usedWebSearch: boolean;
+}
+
+function extractGeminiResponseText(data: any): string {
+  const parts: Array<{ text?: string; thought?: boolean }> =
+    data?.candidates?.[0]?.content?.parts || [];
+  const nonThoughtText = parts
+    .filter((p) => typeof p?.text === 'string' && !p.thought)
+    .map((p) => p.text)
+    .join('\n')
+    .trim();
+  if (nonThoughtText) return nonThoughtText;
+  return parts[0]?.text || '{}';
+}
+
+async function callLLMJsonDetailed(
+  systemPrompt: string,
+  userPrompt: string,
+  config: AIConfig,
+  options?: LLMCallOptions
+): Promise<LLMCallResult> {
   if (!config.apiKey.trim()) {
     throw new Error('No has configurado una API Key todavía. Haz clic en el botón "Ajustes IA" arriba a la derecha.');
   }
 
   const resolved = resolveProviderAndEndpoint(config);
+  const temperature = options?.temperature ?? 0.4;
+  const wantSearch = Boolean(options?.useGoogleSearch);
+  const timeoutMs = options?.timeoutMs ?? (wantSearch ? 32000 : 22000);
 
   // 1) Proveedor Gemini
   if (resolved.provider === 'gemini') {
@@ -284,10 +317,12 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, config: AIC
 
     const defaultGeminiCandidates = [
       'gemini-3.8-flash',
-      'gemini-3.5-flash-lite',
       'gemini-4-hydrogen',
-      'gemini-2.5-flash-lite',
-      'gemini-2.5-flash'
+      'gemini-4-argon',
+      'gemini-4-neon',
+      'gemini-2.5-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-2.5-flash-lite'
     ];
 
     for (const m of defaultGeminiCandidates) {
@@ -299,30 +334,62 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, config: AIC
     let lastErr = '';
     const triedModels = new Set<string>();
 
-    const callGeminiModel = async (mdl: string) => {
+    const postGemini = async (mdl: string, withSearch: boolean) => {
       const url = `${resolved.baseUrl}/models/${mdl}:generateContent?key=${resolved.apiKey}`;
-      const res = await fetchWithTimeout(
+      const promptSuffix = withSearch
+        ? '\n\nIMPORTANT: Respond ONLY with a single valid JSON object. No markdown fences, no extra text.'
+        : '';
+
+      const generationConfig: Record<string, unknown> = { temperature };
+      if (!withSearch) {
+        // No combinar responseMimeType application/json con googleSearch (evita HTTP 400 en Gemini 2.5)
+        generationConfig.responseMimeType = 'application/json';
+      }
+
+      const body: Record<string, unknown> = {
+        contents: [
+          { role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}${promptSuffix}` }] }
+        ],
+        generationConfig
+      };
+
+      if (withSearch) {
+        body.tools = [{ googleSearch: {} }];
+      }
+
+      return fetchWithTimeout(
         url,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
-            generationConfig: {
-              temperature: 0.4,
-              responseMimeType: 'application/json'
-            }
-          })
+          body: JSON.stringify(body)
         },
-        18000
+        timeoutMs
       );
+    };
+
+    const callGeminiModel = async (mdl: string): Promise<LLMCallResult | null> => {
+      let res = await postGemini(mdl, wantSearch);
+
+      // Si el modelo o la cuenta rechaza googleSearch con 400/403, reintentar el mismo modelo sin tools
+      if (wantSearch && (res.status === 400 || res.status === 403)) {
+        res = await postGemini(mdl, false);
+      }
+
       if (res.ok) {
         const data = await res.json();
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+        const rawText = extractGeminiResponseText(data);
+        const grounding = data?.candidates?.[0]?.groundingMetadata;
+        const usedWebSearch = Boolean(
+          grounding?.groundingChunks?.length || grounding?.webSearchQueries?.length
+        );
         if (config.model !== mdl) {
           saveAIConfig({ ...config, model: mdl });
         }
-        return extractCleanJson(rawText);
+        return {
+          json: extractCleanJson(rawText),
+          usedWebSearch
+        };
       }
       if (res.status === 401 || res.status === 403) {
         throw new Error('La API Key de Gemini no es válida o no tiene permisos. Revísala en "Ajustes IA".');
@@ -391,14 +458,14 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, config: AIC
         },
         body: JSON.stringify({
           model: modelToTry,
-          temperature: 0.4,
+          temperature,
           messages: [
             { role: 'system', content: systemPrompt + '\nIMPORTANT: Respond ONLY with a valid JSON object. No markdown, no extra text.' },
             { role: 'user', content: userPrompt }
           ]
         })
       },
-      18000
+      timeoutMs
     );
 
     if (res.ok) {
@@ -407,7 +474,10 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, config: AIC
       if (config.model !== modelToTry) {
         saveAIConfig({ ...config, model: modelToTry });
       }
-      return extractCleanJson(content);
+      return {
+        json: extractCleanJson(content),
+        usedWebSearch: false
+      };
     }
 
     const errText = await res.text();
@@ -429,6 +499,16 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, config: AIC
   }
 
   throw new Error(`No se pudo completar la petición con ningún modelo disponible: ${lastErrorText}`);
+}
+
+async function callLLMJson(
+  systemPrompt: string,
+  userPrompt: string,
+  config: AIConfig,
+  options?: LLMCallOptions
+): Promise<string> {
+  const res = await callLLMJsonDetailed(systemPrompt, userPrompt, config, options);
+  return res.json;
 }
 
 export async function generateAIExercisesBatch(
@@ -1046,6 +1126,57 @@ export interface MediaAnalysisSession {
   synopsisEs: string;
   words: MediaWordItem[];
   questions: MediaQuestionItem[];
+  sourceStatus?: 'verified_lyrics' | 'user_lyrics' | 'verified_tv' | 'web_search' | 'unverified';
+  sourceLabel?: string;
+}
+
+const LYRIC_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'for', 'and', 'or', 'my', 'your', 'me', 'you', 'it', 'is', 'be'
+]);
+
+function normalizeLyricTokenText(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[’‘`]/g, "'")
+    .replace(/[^a-z0-9'\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isLikelyPastedLyrics(notes?: string): boolean {
+  if (!notes) return false;
+  const trimmed = notes.trim();
+  if (trimmed.length >= 120) return true;
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return lines.length >= 3;
+}
+
+export function isWordPresentInLyrics(wordEn: string, lyrics: string): boolean {
+  const normWord = normalizeLyricTokenText(wordEn);
+  const normLyrics = normalizeLyricTokenText(lyrics);
+  if (!normWord || !normLyrics) return false;
+
+  if (normLyrics.includes(normWord)) return true;
+
+  const noApostropheWord = normWord.replace(/'/g, '');
+  const noApostropheLyrics = normLyrics.replace(/'/g, '');
+  if (noApostropheWord && noApostropheLyrics.includes(noApostropheWord)) return true;
+
+  const rawTokens = noApostropheWord.split(' ').filter(Boolean);
+  const contentTokens =
+    rawTokens.length > 1
+      ? rawTokens.filter((t) => !LYRIC_STOP_WORDS.has(t) && t.length >= 2)
+      : rawTokens;
+  if (contentTokens.length === 0) return false;
+
+  const lyricWords = noApostropheLyrics.split(' ').filter(Boolean);
+  return contentTokens.every((tok) => {
+    const stem = tok.slice(0, Math.max(3, tok.length - 2));
+    return lyricWords.some((lw) => lw === tok || lw.startsWith(stem));
+  });
 }
 
 export async function generateMediaAnalysisWithAI(
@@ -1053,7 +1184,8 @@ export async function generateMediaAnalysisWithAI(
   mediaType: 'series' | 'movie' | 'song',
   episodeOrPart: string,
   userNotes?: string,
-  prefetchedEpisodeData?: TVEpisodeInfo | null
+  prefetchedEpisodeData?: TVEpisodeInfo | null,
+  prefetchedSongLyrics?: SongLyricsInfo | null
 ): Promise<MediaAnalysisSession> {
   const config = getAIConfig();
 
@@ -1067,12 +1199,89 @@ export async function generateMediaAnalysisWithAI(
     }
   }
 
+  // Si es una canción y el usuario no pegó la letra completa ni hay letra precargada, buscar en LRCLIB
+  const userPastedLyrics = mediaType === 'song' && isLikelyPastedLyrics(userNotes);
+  let onlineSong: SongLyricsInfo | null = prefetchedSongLyrics || null;
+  if (mediaType === 'song' && !onlineSong && !userPastedLyrics) {
+    try {
+      onlineSong = await fetchOnlineSongLyrics(mediaTitle);
+    } catch {
+      // Ignorar fallos de red en la consulta auxiliar
+    }
+  }
+
+  const verifiedLyricsText =
+    mediaType === 'song'
+      ? onlineSong?.plainLyrics
+        ? onlineSong.plainLyrics.slice(0, 6000)
+        : userPastedLyrics
+        ? userNotes!.trim().slice(0, 6000)
+        : ''
+      : '';
+
+  const shouldUseWebSearch = !verifiedLyricsText && !onlineEpisode && !userNotes?.trim();
+
   const mediaLabel =
     mediaType === 'series'
       ? 'TV series episode'
       : mediaType === 'movie'
       ? 'movie / film'
       : 'song / music track';
+
+  const groundingBlock = onlineEpisode
+    ? `
+=== VERIFIED OFFICIAL EPISODE DATA (From Live TV Database) ===
+Show: "${onlineEpisode.showName}"
+Episode: Season ${onlineEpisode.season}, Episode ${onlineEpisode.number} — "${onlineEpisode.episodeName}"
+Official Synopsis: "${onlineEpisode.summary}"
+Air date: ${onlineEpisode.airdate || 'Recent'}
+MANDATORY: You MUST translate and adapt this official synopsis into Spanish for "synopsisEs" and base your questions and vocabulary directly on this confirmed plot, characters, and events!
+`
+    : verifiedLyricsText
+    ? `
+=== VERIFIED SONG LYRICS ${onlineSong ? `(LRCLIB: "${onlineSong.trackName}" by ${onlineSong.artistName})` : '(Provided by user)'} ===
+"""
+${verifiedLyricsText}
+"""
+MANDATORY LYRIC GROUNDING RULES (ZERO HALLUCINATIONS):
+1. Base "synopsisEs" STRICTLY on what these exact lyrics actually say, mean, and express. NEVER invent metaphors or themes based on words in the song title!
+2. EVERY single item in "words" MUST appear verbatim (or inflected) inside the lyrics above. NEVER invent words that are not in the lyrics.
+3. For each word, "sceneContextEn" MUST quote the exact lyric line(s) from above where that word appears.
+4. All 3 "questions" MUST be grounded in what these lyrics actually say, the situation/emotion they describe, or the student's reaction to them.
+`
+    : '';
+
+  const antiHallucinationRules =
+    mediaType === 'song'
+      ? `
+CRITICAL RULES FOR SONGS AGAINST HALLUCINATIONS:
+1. NEVER GUESS A SONG'S MEANING FROM WORDS IN ITS TITLE:
+   - Song titles are often metaphors, inside references, or aesthetics (e.g. a song with flower/color words in the title may actually be about desire, heartbreak, loyalty, nightlife, or street life).
+   - If VERIFIED SONG LYRICS are provided above, follow them 100% strictly.
+   - If NO verified lyrics are provided above:
+     * If you have web search available, search and verify the real lyrics of "${mediaTitle}" first.
+     * If you do NOT have verified lyrics and are NOT 100% certain of the real lyrics, DO NOT fabricate lyric lines, themes, or vocabulary. Set "synopsisEs" to an honest note in Spanish explaining that the exact lyrics of "${mediaTitle}" could not be verified automatically and advising the user to paste the lyrics in "Corregir aquí", and keep vocabulary strictly limited to expressions you are genuinely certain appear in the track (or common music-listening vocabulary clearly labelled).
+2. STRICTLY HONOR USER CORRECTIONS & PASTED LYRICS:
+   - If the user pasted lyrics or corrected the meaning, follow the user's text 100%.`
+      : `
+CRITICAL RULES AGAINST REFUSALS & HALLUCINATIONS:
+1. STRICT ZERO-TOLERANCE PROHIBITION ON REFUSALS:
+   - NEVER EVER reply with refusal text like "Lo siento, no dispongo de información...", "No tengo datos sobre este episodio...", "I do not have enough information...", or "As an AI, I cannot...".
+   - The user is using this app to study English. A refusal is a fatal bug in the user experience.
+   - If the season or episode is brand new, very recent, or not in your pre-training memory:
+     * If VERIFIED OFFICIAL EPISODE DATA is provided above, USE IT 100%.
+     * If NO verified data was found and the user provided no notes, use web search if available; otherwise, use the authentic universe, core characters, themes, and conflicts of "${mediaTitle}" to generate a realistic, immersive scenario in Spanish, and extract authentic colloquial/street English words and questions fitting that world.
+
+2. DISTINGUISH ADAPTATIONS CAREFULLY:
+   - "The Gentlemen" Netflix TV series (Guy Ritchie): Stars Eddie Horniman (Duke of Halstead / Theo James), Susie Glass (Kaya Scodelario), Bobby Glass (Ray Winstone), Freddy Horniman (Daniel Ings), Geoff Seacombe (Vinnie Jones).
+     * Season 1: Eddie inherits the Halstead estate, uncovers the weed empire underneath, and pays off Freddy's debt.
+     * Season 2: Eddie and Susie expand their criminal empire into Europe and Italy:
+       - S2 Episode 1 ("The Road to Kingdom"): Eddie hosts a lavish, high-stakes shooting party at Halstead estate with Italian mafia figures and an Arab Sheikh to secure political peerage and international distribution.
+       - S2 Episode 2 ("There's a Rat in the Kitchen"): Eddie travels to Milan alongside Susie Glass to strike a dangerous pact with Mafia boss Marco Moretti, while back in England Freddy deals with recovery and sudden betrayals.
+     * CRITICAL: Do NOT confuse with the 2019 movie! Mickey Pearson (Matthew McConaughey) and Ray (Charlie Hunnam) are from the 2019 MOVIE, NOT the Netflix series! In the Netflix series the protagonists are always Eddie Horniman and Susie Glass.
+
+3. STRICTLY HONOR USER CORRECTIONS:
+   - If the user provides notes or corrections about what actually happened, your synopsis, vocabulary and questions MUST be 100% faithful to the user's notes and the real characters. Never invent imaginary plots when the user gave real details.`;
 
   const sys = `You are a native British English linguist and pop culture tutor.
 The student is watching or listening to:
@@ -1085,61 +1294,32 @@ ${
     ? `- Artist / Scope: "${episodeOrPart || 'Canción completa'}"`
     : `- Scope: Full movie ("${episodeOrPart || 'Película completa'}")`
 }
-${userNotes ? `- Additional user notes / lyrics or plot details: "${userNotes}"` : ''}
-${
-  onlineEpisode
-    ? `
-=== VERIFIED OFFICIAL EPISODE DATA (From Live TV Database) ===
-Show: "${onlineEpisode.showName}"
-Episode: Season ${onlineEpisode.season}, Episode ${onlineEpisode.number} — "${onlineEpisode.episodeName}"
-Official Synopsis: "${onlineEpisode.summary}"
-Air date: ${onlineEpisode.airdate || 'Recent'}
-MANDATORY: You MUST translate and adapt this official synopsis into Spanish for "synopsisEs" and base your questions and vocabulary directly on this confirmed plot, characters, and events!
-`
-    : ''
-}
-
-CRITICAL RULES AGAINST REFUSALS & HALLUCINATIONS:
-1. STRICT ZERO-TOLERANCE PROHIBITION ON REFUSALS:
-   - NEVER EVER reply with refusal text like "Lo siento, no dispongo de información...", "No tengo datos sobre este episodio...", "I do not have enough information...", or "As an AI, I cannot...".
-   - The user is using this app to study English. A refusal is a fatal bug in the user experience.
-   - If the season or episode is brand new, very recent, or not in your pre-training memory:
-     * If VERIFIED OFFICIAL EPISODE DATA is provided above, USE IT 100%.
-     * If NO verified data was found and the user provided no notes, DO NOT REFUSE. Instead, use the authentic universe, core characters, themes, and conflicts of "${mediaTitle}" to generate a realistic, immersive scenario in Spanish, and extract authentic colloquial/street English words and questions fitting that world.
-
-2. DISTINGUISH ADAPTATIONS CAREFULLY:
-   - "The Gentlemen" Netflix TV series (Guy Ritchie): Stars Eddie Horniman (Duke of Halstead / Theo James), Susie Glass (Kaya Scodelario), Bobby Glass (Ray Winstone), Freddy Horniman (Daniel Ings), Geoff Seacombe (Vinnie Jones).
-     * Season 1: Eddie inherits the Halstead estate, uncovers the weed empire underneath, and pays off Freddy's debt.
-     * Season 2: Eddie and Susie expand their criminal empire into Europe and Italy:
-       - S2 Episode 1 ("The Road to Kingdom"): Eddie hosts a lavish, high-stakes shooting party at Halstead estate with Italian mafia figures and an Arab Sheikh to secure political peerage and international distribution.
-       - S2 Episode 2 ("There's a Rat in the Kitchen"): Eddie travels to Milan alongside Susie Glass to strike a dangerous pact with Mafia boss Marco Moretti, while back in England Freddy deals with recovery and sudden betrayals.
-     * CRITICAL: Do NOT confuse with the 2019 movie! Mickey Pearson (Matthew McConaughey) and Ray (Charlie Hunnam) are from the 2019 MOVIE, NOT the Netflix series! In the Netflix series the protagonists are always Eddie Horniman and Susie Glass.
-
-3. STRICTLY HONOR USER CORRECTIONS:
-   - If the user provides notes or corrections about what actually happened, your synopsis, vocabulary and questions MUST be 100% faithful to the user's notes and the real characters. Never invent imaginary plots when the user gave real details.
+${userNotes && !userPastedLyrics ? `- Additional user notes / context: "${userNotes}"` : ''}
+${groundingBlock}
+${antiHallucinationRules}
 
 4. AUTHENTIC UK / GENRE VOCABULARY:
-   - Pick genuine slang, idioms or expressions from the real dialogue of that universe.
+   - Pick genuine slang, idioms or expressions from the real dialogue or lyrics of that work.
 
 Generate a rich, authentic study session for this specific work.
 You must provide:
-1. "synopsisEs": A concise 2-sentence summary in Spanish of what happens in this episode/movie or what this song is about (its emotional tone, story or message).
-2. "words": 6 to 8 UNCOMMON, colloquial, slang, idiomatic, phrasal verb, lyrical metaphor or distinctive English words/phrases actually used or strongly associated with this work. (Do NOT include basic A1/A2 words like "house", "car", "eat").
+1. "synopsisEs": A concise 2-3 sentence summary in Spanish of what happens in this episode/movie or what this song is actually about (its real tone, story, or message based on the lyrics).
+2. "words": 6 to 8 UNCOMMON, colloquial, slang, idiomatic, phrasal verb, lyrical metaphor or distinctive English words/phrases actually used in this work. (Do NOT include basic A1/A2 words like "house", "car", "eat").
    For each word:
    - "id": "mw-1", "mw-2", etc.
-   - "wordEn": English word, phrasal verb or idiom (e.g. "collateral", "proper dodgy", "leverage", "extortion", "take the piss", "geezer")
+   - "wordEn": English word, phrasal verb or idiom (if verified lyrics are provided, MUST appear in those lyrics!)
    - "pron": Phonetic guide in Spanish syllables with tildes (e.g. "kə-lét-ə-rəl", "gí-ser", "lé-və-ridzh")
    - "partOfSpeech": "noun" | "verb" | "adjective" | "expression" | "slang"
    - "acceptedMeaningsEs": array of accepted short Spanish meanings/translations the student might type (e.g. ["garantía", "aval", "fianza", "prenda"])
    - "primaryMeaningEs": clear definition in Spanish
-   - "sceneContextEn": sample sentence or lyric-inspired usage showing how it is used in the context
+   - "sceneContextEn": exact lyric line or sample sentence showing how it is used in context
    - "sceneContextEs": natural Spanish translation of that sentence
    - "explanationWhyEs": why it is used here, nuance or street usage
 3. "questions": 3 EASYGOING, CONVERSATIONAL comprehension questions in everyday B1/B2 English — just like chatting casually with a friend who asks you about the show, movie, or song.
    STRICT RULES FOR QUESTIONS (VERY IMPORTANT):
    - Keep every question SHORT, CLEAR, and DOWN-TO-EARTH (max ~15 words in "questionEn").
    - Someone who just watched or listened to it must be able to answer effortlessly in 1–2 simple sentences.
-   - Ask about clear main events, simple character feelings/actions, or (for songs) what the song feels like, its story/message, or a casual personal opinion (e.g. "Why did X get angry at the start?", "What happened when X met Y?", "What mood does this song put you in and why?").
+   - Ask about clear main events, simple character feelings/actions, or (for songs) what the song actually talks about, its mood/story, or a casual personal opinion.
    - STRICTLY FORBIDDEN: NO academic or literary-criticism questions, NO comparative essays, NO complex or formal vocabulary (NEVER use words like "depiction", "villainy", "pivotal", "alter the traditional", "descent into", "portrayal", "subvert", "juxtaposition", "thematic").
    For each question:
    - "id": "mq-1", "mq-2", "mq-3"
@@ -1156,22 +1336,81 @@ Return ONLY valid JSON matching this structure.`;
       ? `Generate episode analysis for "${mediaTitle}" - "${episodeOrPart}". Keep vocabulary interesting/colloquial, and keep the 3 questions super relaxed, short, and conversational (like a friend asking what happened).`
       : mediaType === 'movie'
       ? `Generate movie analysis for the film "${mediaTitle}". Keep vocabulary interesting/colloquial, and keep the 3 questions super relaxed, short, and conversational (like a friend asking what happened).`
-      : `Generate song analysis for the song "${mediaTitle}". In synopsisEs (in Spanish), explain casually what the song is about, its mood and message. Pick 6-8 interesting colloquial words, British/urban slang, idioms or lyrical metaphors. Keep the 3 questions super relaxed, short, and conversational (like a friend asking what the song is about or what you think of it).`;
-  const jsonStr = await callLLMJson(sys, usr, config);
-  const parsed = JSON.parse(jsonStr);
+      : `Generate song analysis for the song "${mediaTitle}". ${
+          verifiedLyricsText
+            ? 'Use ONLY the verified lyrics provided above for synopsisEs, words (exact terms from those lyrics + exact lyric lines in sceneContextEn), and questions.'
+            : 'Verify the real lyrics before analyzing; never guess the meaning from words in the title.'
+        } Keep the 3 questions super relaxed, short, and conversational.`;
+
+  const llmResult = await callLLMJsonDetailed(sys, usr, config, {
+    temperature: 0.2,
+    useGoogleSearch: shouldUseWebSearch,
+    timeoutMs: shouldUseWebSearch ? 32000 : 25000
+  });
+  const parsed = JSON.parse(llmResult.json);
 
   let cleanSynopsis = (parsed.synopsisEs || '').trim();
   const isRefusal = /no dispongo|no poseo|no tengo informaci[oó]n|lo siento|i do not have|cannot provide|sin informaci[oó]n/i.test(cleanSynopsis);
 
-  if (!cleanSynopsis || isRefusal) {
+  if (mediaType === 'song') {
+    if (!cleanSynopsis) {
+      cleanSynopsis = verifiedLyricsText
+        ? `Análisis de "${mediaTitle}" basado directamente en su letra real y expresiones principales.`
+        : `No se pudo verificar automáticamente la letra exacta de "${mediaTitle}". Usa "Corregir aquí" para pegar la letra real o buscarla y evitar errores.`;
+    }
+  } else if (!cleanSynopsis || isRefusal) {
     if (onlineEpisode?.summary) {
       cleanSynopsis = `En "${onlineEpisode.episodeName}" (${onlineEpisode.showName} T${onlineEpisode.season}E${onlineEpisode.number}): ${onlineEpisode.summary}`;
-    } else if (mediaType === 'song') {
-      cleanSynopsis = `Canción centrada en "${mediaTitle}", analizada a través de sus metáforas, expresiones idiomáticas y matices emocionales en inglés.`;
     } else {
       const typeLabel = mediaType === 'series' ? 'Episodio ambientado' : 'Película ambientada';
       cleanSynopsis = `${typeLabel} en el universo de ${mediaTitle}, donde los personajes se enfrentan a intensas situaciones características de la trama.`;
     }
+  }
+
+  const mappedWords: MediaWordItem[] = Array.isArray(parsed.words)
+    ? parsed.words.map((w: any, idx: number) => ({
+        id: w.id || `mw-${idx + 1}`,
+        wordEn: (w.wordEn || '').trim(),
+        pron: w.pron || '',
+        partOfSpeech: w.partOfSpeech || 'expression',
+        acceptedMeaningsEs:
+          Array.isArray(w.acceptedMeaningsEs) && w.acceptedMeaningsEs.length > 0
+            ? w.acceptedMeaningsEs
+            : [w.primaryMeaningEs || ''],
+        primaryMeaningEs: w.primaryMeaningEs || '',
+        sceneContextEn: w.sceneContextEn || '',
+        sceneContextEs: w.sceneContextEs || '',
+        explanationWhyEs: w.explanationWhyEs || ''
+      }))
+    : [];
+
+  // Si tenemos letra verificada, descartar términos inventados que no existan en ella
+  let finalWords = mappedWords;
+  if (mediaType === 'song' && verifiedLyricsText && mappedWords.length > 0) {
+    const verifiedWords = mappedWords.filter((w) => isWordPresentInLyrics(w.wordEn, verifiedLyricsText));
+    if (verifiedWords.length >= 3) {
+      finalWords = verifiedWords;
+    }
+  }
+
+  let sourceStatus: MediaAnalysisSession['sourceStatus'] = 'unverified';
+  let sourceLabel = 'Sin letra/ficha verificada';
+
+  if (onlineSong) {
+    sourceStatus = 'verified_lyrics';
+    sourceLabel = `Letra real verificada (${onlineSong.trackName} — ${onlineSong.artistName})`;
+  } else if (userPastedLyrics) {
+    sourceStatus = 'user_lyrics';
+    sourceLabel = 'Basado en la letra que pegaste';
+  } else if (onlineEpisode) {
+    sourceStatus = 'verified_tv';
+    sourceLabel = `Ficha oficial TVMaze (S${onlineEpisode.season}E${onlineEpisode.number})`;
+  } else if (llmResult.usedWebSearch) {
+    sourceStatus = 'web_search';
+    sourceLabel = 'Contrastado con búsqueda web de Gemini';
+  } else if (userNotes?.trim()) {
+    sourceStatus = 'user_lyrics';
+    sourceLabel = 'Basado en tus notas';
   }
 
   return {
@@ -1181,22 +1420,7 @@ Return ONLY valid JSON matching this structure.`;
     mediaType,
     episodeOrPart,
     synopsisEs: cleanSynopsis,
-    words: Array.isArray(parsed.words)
-      ? parsed.words.map((w: any, idx: number) => ({
-          id: w.id || `mw-${idx + 1}`,
-          wordEn: (w.wordEn || '').trim(),
-          pron: w.pron || '',
-          partOfSpeech: w.partOfSpeech || 'expression',
-          acceptedMeaningsEs:
-            Array.isArray(w.acceptedMeaningsEs) && w.acceptedMeaningsEs.length > 0
-              ? w.acceptedMeaningsEs
-              : [w.primaryMeaningEs || ''],
-          primaryMeaningEs: w.primaryMeaningEs || '',
-          sceneContextEn: w.sceneContextEn || '',
-          sceneContextEs: w.sceneContextEs || '',
-          explanationWhyEs: w.explanationWhyEs || ''
-        }))
-      : [],
+    words: finalWords,
     questions: Array.isArray(parsed.questions)
       ? parsed.questions.map((q: any, idx: number) => ({
           id: q.id || `mq-${idx + 1}`,
@@ -1210,7 +1434,9 @@ Return ONLY valid JSON matching this structure.`;
               ? 'Responde en inglés usando expresiones de la canción.'
               : 'Escribe tu respuesta en inglés en pasado.')
         }))
-      : []
+      : [],
+    sourceStatus,
+    sourceLabel
   };
 }
 
