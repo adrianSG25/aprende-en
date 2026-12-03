@@ -284,7 +284,7 @@ function extractGeminiResponseText(data: any): string {
     .join('\n')
     .trim();
   if (nonThoughtText) return nonThoughtText;
-  return parts[0]?.text || '{}';
+  return (parts[0]?.text || '').trim();
 }
 
 async function callLLMJsonDetailed(
@@ -352,7 +352,13 @@ async function callLLMJsonDetailed(
         contents: [
           { role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}${promptSuffix}` }] }
         ],
-        generationConfig
+        generationConfig,
+        safetySettings: [
+          { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+          { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+          { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+          { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' }
+        ]
       };
 
       if (withSearch) {
@@ -381,6 +387,12 @@ async function callLLMJsonDetailed(
       if (res.ok) {
         const data = await res.json();
         const rawText = extractGeminiResponseText(data);
+        if (!rawText) {
+          const finishReason = data?.candidates?.[0]?.finishReason;
+          const blockReason = data?.promptFeedback?.blockReason;
+          lastErr = `Respuesta vacía o filtrada por el modelo (${finishReason || blockReason || 'sin texto'})`;
+          return null;
+        }
         const grounding = data?.candidates?.[0]?.groundingMetadata;
         const usedWebSearch = Boolean(
           grounding?.groundingChunks?.length || grounding?.webSearchQueries?.length
@@ -1133,6 +1145,14 @@ export interface MediaQuestionItem {
   targetGrammarHint: string;
 }
 
+export interface MediaLyricStanza {
+  id: string;
+  labelEs?: string;
+  originalEn: string;
+  translationEs: string;
+  noteEs?: string;
+}
+
 export interface MediaAnalysisSession {
   id: string;
   createdAt: number;
@@ -1142,8 +1162,152 @@ export interface MediaAnalysisSession {
   synopsisEs: string;
   words: MediaWordItem[];
   questions: MediaQuestionItem[];
+  lyricStanzas?: MediaLyricStanza[];
   sourceStatus?: 'verified_lyrics' | 'user_lyrics' | 'verified_tv' | 'web_search' | 'unverified';
   sourceLabel?: string;
+}
+
+export function splitLyricsIntoStanzas(rawLyrics: string): string[] {
+  const normalized = rawLyrics.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return [];
+
+  const rawBlocks = normalized
+    .split(/\n\s*\n+/)
+    .map((block) =>
+      block
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+    )
+    .filter((lines) => lines.length > 0);
+
+  // Si un bloque es solo una etiqueta tipo [Chorus] o [Verse 1], unirlo al bloque siguiente
+  const mergedBlocks: string[][] = [];
+  for (let i = 0; i < rawBlocks.length; i++) {
+    const lines = rawBlocks[i];
+    const isSingleHeader = lines.length === 1 && /^\[.*\]$/.test(lines[0]);
+    if (isSingleHeader) {
+      if (i + 1 < rawBlocks.length) {
+        rawBlocks[i + 1] = [lines[0], ...rawBlocks[i + 1]];
+      }
+      continue;
+    }
+    mergedBlocks.push(lines);
+  }
+
+  // Trocear bloques muy largos (> 8 líneas, p. ej. letras sin líneas en blanco) en estrofas de 4 líneas
+  const finalStanzas: string[] = [];
+  for (const lines of mergedBlocks) {
+    if (lines.length <= 8) {
+      finalStanzas.push(lines.join('\n'));
+    } else {
+      for (let i = 0; i < lines.length; i += 4) {
+        finalStanzas.push(lines.slice(i, i + 4).join('\n'));
+      }
+    }
+  }
+
+  return finalStanzas;
+}
+
+export async function translateSongStanzasWithAI(
+  _mediaTitle: string,
+  stanzasEn: string[]
+): Promise<MediaLyricStanza[]> {
+  if (stanzasEn.length === 0) return [];
+  const config = getAIConfig();
+
+  // Deduplicar estrofas repetidas (como estribillos) para ahorrar tokens y evitar truncamientos
+  const uniqueList: string[] = [];
+  const keyToUniqueIdx = new Map<string, number>();
+  const stanzaToUniqueIdx = stanzasEn.map((stanza) => {
+    const key = stanza.toLowerCase().replace(/\s+/g, ' ').trim();
+    const existing = keyToUniqueIdx.get(key);
+    if (existing !== undefined) return existing;
+    const idx = uniqueList.length;
+    keyToUniqueIdx.set(key, idx);
+    uniqueList.push(stanza);
+    return idx;
+  });
+
+  const numberedBlock = uniqueList
+    .map((stanza, idx) => `[${idx + 1}]\n${stanza}`)
+    .join('\n\n');
+
+  const sys = `You are a bilingual English-to-Spanish language tutor creating an educational Spanish comprehension guide for numbered English stanzas.
+For EVERY numbered stanza (1 to ${uniqueList.length}), write its natural Spanish translation preserving line breaks, plus a short Spanish section label and optional 1-sentence slang/nuance note.
+CRITICAL: Output ONLY Spanish text inside "translationEs" and "noteEs" — NEVER copy or repeat the original English lines. Do NOT censor romantic or street slang meaning.
+Return ONLY valid JSON with this exact shape:
+{
+  "stanzas": [
+    {
+      "index": 1,
+      "labelEs": "Estrofa 1 / Pre-estribillo / Estribillo / Puente / Outro",
+      "translationEs": "Traducción natural al español línea por línea",
+      "noteEs": "Apunte breve en español explicando jerga, doble sentido o matiz si aporta valor; cadena vacía si es directa"
+    }
+  ]
+}`;
+
+  const usr = `Provide the Spanish educational translation and optional slang note for all ${uniqueList.length} numbered stanzas:\n\n${numberedBlock}`;
+
+  const jsonStr = await callLLMJson(sys, usr, config, {
+    temperature: 0.2,
+    timeoutMs: 30000
+  });
+  const parsed = JSON.parse(jsonStr);
+  const rawItems: Array<{
+    index?: number;
+    labelEs?: string;
+    translationEs?: string;
+    noteEs?: string;
+  }> = Array.isArray(parsed.stanzas) ? parsed.stanzas : [];
+
+  if (!rawItems.some((item) => (item?.translationEs || '').trim().length > 0)) {
+    throw new Error('El proveedor de IA bloqueó o devolvió vacía la traducción de las estrofas. Prueba otro modelo en Ajustes IA.');
+  }
+
+  const uniqueTranslated = uniqueList.map((_, uIdx) => {
+    const matched =
+      rawItems.find((item) => item?.index === uIdx + 1) || rawItems[uIdx];
+    return {
+      labelEs: (matched?.labelEs || '').trim(),
+      translationEs: (matched?.translationEs || '').trim(),
+      noteEs: (matched?.noteEs || '').trim()
+    };
+  });
+
+  return stanzasEn.map((originalEn, idx) => {
+    const uIdx = stanzaToUniqueIdx[idx];
+    const t = uniqueTranslated[uIdx];
+    return {
+      id: `ls-${idx + 1}`,
+      labelEs: t?.labelEs || `Estrofa ${idx + 1}`,
+      originalEn,
+      translationEs: t?.translationEs || '',
+      noteEs: t?.noteEs || ''
+    };
+  });
+}
+
+export async function loadAndTranslateLyricsForSession(
+  mediaTitle: string,
+  existingStanzas?: MediaLyricStanza[]
+): Promise<MediaLyricStanza[]> {
+  if (existingStanzas && existingStanzas.length > 0) {
+    return translateSongStanzasWithAI(
+      mediaTitle,
+      existingStanzas.map((s) => s.originalEn)
+    );
+  }
+  const song = await fetchOnlineSongLyrics(mediaTitle);
+  if (!song || !song.plainLyrics.trim()) {
+    throw new Error(
+      'No se encontró la letra en LRCLIB para esta canción. Usa "¿La IA ha fallado en la letra o sentido? Corregir aquí" para pegarla manualmente.'
+    );
+  }
+  const stanzas = splitLyricsIntoStanzas(song.plainLyrics.slice(0, 8000));
+  return translateSongStanzasWithAI(mediaTitle, stanzas);
 }
 
 const LYRIC_STOP_WORDS = new Set([
@@ -1226,14 +1390,15 @@ export async function generateMediaAnalysisWithAI(
     }
   }
 
-  const verifiedLyricsText =
+  const fullSongLyricsText =
     mediaType === 'song'
       ? onlineSong?.plainLyrics
-        ? onlineSong.plainLyrics.slice(0, 6000)
+        ? onlineSong.plainLyrics.slice(0, 8000)
         : userPastedLyrics
-        ? userNotes!.trim().slice(0, 6000)
+        ? userNotes!.trim().slice(0, 8000)
         : ''
       : '';
+  const verifiedLyricsText = fullSongLyricsText.slice(0, 6000);
 
   const shouldUseWebSearch = !verifiedLyricsText && !onlineEpisode && !userNotes?.trim();
 
@@ -1429,6 +1594,26 @@ Return ONLY valid JSON matching this structure.`;
     sourceLabel = 'Basado en tus notas';
   }
 
+  // Si es canción con letra verificada, dividir en estrofas y traducir cada estrofa al español
+  let lyricStanzas: MediaLyricStanza[] | undefined;
+  if (mediaType === 'song' && fullSongLyricsText) {
+    const rawStanzas = splitLyricsIntoStanzas(fullSongLyricsText);
+    if (rawStanzas.length > 0) {
+      try {
+        lyricStanzas = await translateSongStanzasWithAI(mediaTitle, rawStanzas);
+      } catch {
+        // Fallback conservando la letra íntegra aunque falle la traducción (p. ej. límite 429)
+        lyricStanzas = rawStanzas.map((originalEn, idx) => ({
+          id: `ls-${idx + 1}`,
+          labelEs: `Estrofa ${idx + 1}`,
+          originalEn,
+          translationEs: '',
+          noteEs: ''
+        }));
+      }
+    }
+  }
+
   return {
     id: `media-session-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     createdAt: Date.now(),
@@ -1451,6 +1636,7 @@ Return ONLY valid JSON matching this structure.`;
               : 'Escribe tu respuesta en inglés en pasado.')
         }))
       : [],
+    ...(lyricStanzas ? { lyricStanzas } : {}),
     sourceStatus,
     sourceLabel
   };

@@ -2,6 +2,7 @@ import React, { useState, useId } from 'react';
 import {
   generateMediaAnalysisWithAI,
   evaluateMediaQuestionAnswerWithAI,
+  loadAndTranslateLyricsForSession,
   checkSpanishMeaningMatch,
   MediaAnalysisSession,
   MediaWordItem,
@@ -289,6 +290,11 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
   const [isEditingSynopsis, setIsEditingSynopsis] = useState(false);
   const [editedSynopsis, setEditedSynopsis] = useState('');
 
+  // Estados de la sección 03: Letra completa y traducción por estrofas
+  const [isTranslatingLyrics, setIsTranslatingLyrics] = useState(false);
+  const [lyricsTranslationError, setLyricsTranslationError] = useState<string | null>(null);
+  const [showStanzaTranslations, setShowStanzaTranslations] = useState(true);
+
   const handleSelectPreset = (preset: (typeof PRESET_SUGGESTIONS)[0]) => {
     setMediaType(preset.type);
     setMediaTitle(preset.title);
@@ -396,6 +402,7 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
       setQuestionFeedbacks({});
       setQuestionErrors({});
       setRepetitionMap({});
+      setLyricsTranslationError(null);
     } catch (err: unknown) {
       setGenerationError(
         err instanceof Error
@@ -426,6 +433,7 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
       setQuestionFeedbacks({});
       setQuestionErrors({});
       setRepetitionMap({});
+      setLyricsTranslationError(null);
     } catch (err: unknown) {
       setGenerationError(
         err instanceof Error ? err.message : 'Error al regenerar el episodio con datos oficiales.'
@@ -475,12 +483,41 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
       setQuestionFeedbacks({});
       setQuestionErrors({});
       setRepetitionMap({});
+      setLyricsTranslationError(null);
     } catch (err: unknown) {
       setGenerationError(
         err instanceof Error ? err.message : 'Error al regenerar con la corrección.'
       );
     } finally {
       setIsRegeneratingCorrection(false);
+    }
+  };
+
+  // Cargar letra real desde LRCLIB y/o traducir estrofas al español sin regenerar la sesión
+  const handleLoadOrTranslateLyrics = async () => {
+    if (!activeSession || activeSession.mediaType !== 'song') return;
+    setIsTranslatingLyrics(true);
+    setLyricsTranslationError(null);
+    try {
+      const lyricStanzas = await loadAndTranslateLyricsForSession(
+        activeSession.mediaTitle,
+        activeSession.lyricStanzas
+      );
+      const updatedSession: MediaAnalysisSession = {
+        ...activeSession,
+        lyricStanzas
+      };
+      const updatedList = saveMediaSession(updatedSession);
+      setSavedSessions(updatedList);
+      setActiveSession(updatedSession);
+    } catch (err: unknown) {
+      setLyricsTranslationError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo traducir la letra en este momento. Inténtalo de nuevo en unos segundos.'
+      );
+    } finally {
+      setIsTranslatingLyrics(false);
     }
   };
 
@@ -1070,7 +1107,10 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
                 >
                   <button
                     type="button"
-                    onClick={() => setActiveSession(s)}
+                    onClick={() => {
+                      setActiveSession(s);
+                      setLyricsTranslationError(null);
+                    }}
                     aria-current={isSelected ? 'true' : undefined}
                     className="px-3 py-2 text-xs font-semibold flex items-center gap-2 min-h-[40px] text-left hover:bg-black/5 transition-colors"
                   >
@@ -2043,6 +2083,169 @@ export const MediaLearningZone: React.FC<MediaLearningZoneProps> = ({
               })}
             </div>
           </section>
+
+          {/* PARTE 3: LETRA COMPLETA Y TRADUCCIÓN POR ESTROFAS (solo canciones) */}
+          {activeSession.mediaType === 'song' && (() => {
+            const stanzas = activeSession.lyricStanzas || [];
+            const hasStanzas = stanzas.length > 0;
+            const hasAnyTranslation = stanzas.some((st) => st.translationEs.trim().length > 0);
+            const hasUntranslated = stanzas.some((st) => !st.translationEs.trim());
+
+            return (
+              <section className="card p-5 sm:p-6 space-y-5">
+                <div className="pb-3 border-b border-[var(--border)] flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span className="w-7 h-7 rounded-lg bg-[var(--pine-soft)] text-[var(--pine)] border border-[var(--pine-border)] flex items-center justify-center font-mono font-bold text-xs shrink-0 tabular-nums mt-0.5">
+                      03
+                    </span>
+                    <div className="space-y-1 min-w-0">
+                      <h4 className="font-display text-base sm:text-lg font-bold text-[var(--ink)]">
+                        Letra completa y traducción por estrofas
+                      </h4>
+                      <p className="text-xs sm:text-sm text-[var(--ink-muted)]">
+                        Lee la canción entera en inglés con su traducción y matices justo debajo de cada estrofa.
+                      </p>
+                    </div>
+                  </div>
+
+                  {hasStanzas && hasAnyTranslation && (
+                    <button
+                      type="button"
+                      onClick={() => setShowStanzaTranslations((prev) => !prev)}
+                      aria-expanded={showStanzaTranslations}
+                      className="btn btn-secondary btn-sm shrink-0"
+                    >
+                      <Languages className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {showStanzaTranslations ? 'Ocultar traducciones' : 'Mostrar traducciones'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {lyricsTranslationError && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-xl bg-[var(--crimson-soft)] border border-[var(--crimson-border)] text-[var(--crimson)] text-xs sm:text-sm flex items-start gap-2.5"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{lyricsTranslationError}</span>
+                  </div>
+                )}
+
+                {!hasStanzas ? (
+                  <div className="inset-well p-4 space-y-3">
+                    <p className="text-xs sm:text-sm text-[var(--ink-muted)] leading-relaxed">
+                      Esta sesión se generó sin el desglose completo de estrofas. Puedes cargar la letra real y traducirla ahora mismo sin perder tu progreso de arriba.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleLoadOrTranslateLyrics}
+                      disabled={isTranslatingLyrics}
+                      className="btn btn-pine w-full sm:w-auto"
+                    >
+                      {isTranslatingLyrics ? (
+                        <>
+                          <RotateCcw className="w-4 h-4 animate-spin" aria-hidden="true" />
+                          <span>Cargando y traduciendo estrofas…</span>
+                        </>
+                      ) : (
+                        <>
+                          <Music className="w-4 h-4" aria-hidden="true" />
+                          <span>Cargar letra completa y traducir</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {hasUntranslated && (
+                      <div className="p-3.5 rounded-xl bg-[var(--brass-soft)] border border-[var(--brass-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <p className="text-xs text-[var(--ink)] leading-relaxed">
+                          Algunas estrofas aún no tienen traducción al español.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleLoadOrTranslateLyrics}
+                          disabled={isTranslatingLyrics}
+                          className="btn btn-brass btn-sm shrink-0 self-start sm:self-center"
+                        >
+                          {isTranslatingLyrics ? (
+                            <>
+                              <RotateCcw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                              <span>Traduciendo estrofas…</span>
+                            </>
+                          ) : (
+                            <>
+                              <Languages className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Traducir estrofas al español</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="space-y-3.5">
+                      {stanzas.map((stanza, idx) => (
+                        <article
+                          key={stanza.id}
+                          className="p-4 sm:p-5 rounded-xl bg-[var(--surface-2)]/60 border border-[var(--border)] space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-mono font-semibold text-[var(--ink-subtle)] tabular-nums">
+                                #{idx + 1}
+                              </span>
+                              {stanza.labelEs && (
+                                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]">
+                                  {stanza.labelEs}
+                                </span>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => speakEnglishText(stanza.originalEn)}
+                              aria-label={`Escuchar estrofa ${idx + 1} en inglés`}
+                              title="Escuchar estrofa en inglés"
+                              className="icon-btn bg-[var(--surface)] border border-[var(--border)]"
+                            >
+                              <Volume2 className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+                            </button>
+                          </div>
+
+                          <p className="whitespace-pre-line font-medium text-sm sm:text-[15px] text-[var(--ink)] leading-relaxed">
+                            {stanza.originalEn}
+                          </p>
+
+                          {showStanzaTranslations && stanza.translationEs && (
+                            <div className="inset-well p-3.5 border-l-2 border-l-[var(--accent)] space-y-1">
+                              <span className="text-[11px] font-semibold text-[var(--accent)] block">
+                                Traducción al español
+                              </span>
+                              <p className="whitespace-pre-line text-xs sm:text-sm text-[var(--ink-muted)] leading-relaxed">
+                                {stanza.translationEs}
+                              </p>
+                            </div>
+                          )}
+
+                          {showStanzaTranslations && stanza.noteEs && (
+                            <p className="text-xs text-[var(--ink-muted)] flex items-start gap-1.5 pt-0.5">
+                              <Lightbulb
+                                className="w-3.5 h-3.5 text-[var(--brass)] shrink-0 mt-0.5"
+                                aria-hidden="true"
+                              />
+                              <span>{stanza.noteEs}</span>
+                            </p>
+                          )}
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
         </div>
       )}
     </div>
