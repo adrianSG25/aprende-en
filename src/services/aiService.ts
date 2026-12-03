@@ -317,12 +317,12 @@ async function callLLMJsonDetailed(
 
     const defaultGeminiCandidates = [
       'gemini-3.8-flash',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-3.5-flash-lite',
       'gemini-4-hydrogen',
       'gemini-4-argon',
-      'gemini-4-neon',
-      'gemini-2.5-flash',
-      'gemini-3.5-flash-lite',
-      'gemini-2.5-flash-lite'
+      'gemini-4-neon'
     ];
 
     for (const m of defaultGeminiCandidates) {
@@ -332,6 +332,8 @@ async function callLLMJsonDetailed(
     }
 
     let lastErr = '';
+    let sawRateLimit = false;
+    const rateLimitedModels: string[] = [];
     const triedModels = new Set<string>();
 
     const postGemini = async (mdl: string, withSearch: boolean) => {
@@ -371,8 +373,8 @@ async function callLLMJsonDetailed(
     const callGeminiModel = async (mdl: string): Promise<LLMCallResult | null> => {
       let res = await postGemini(mdl, wantSearch);
 
-      // Si el modelo o la cuenta rechaza googleSearch con 400/403, reintentar el mismo modelo sin tools
-      if (wantSearch && (res.status === 400 || res.status === 403)) {
+      // Si el modelo o la cuenta rechaza googleSearch (400/403) o agota cuota de búsqueda (429), reintentar el mismo modelo sin tools
+      if (wantSearch && (res.status === 400 || res.status === 403 || res.status === 429)) {
         res = await postGemini(mdl, false);
       }
 
@@ -383,7 +385,7 @@ async function callLLMJsonDetailed(
         const usedWebSearch = Boolean(
           grounding?.groundingChunks?.length || grounding?.webSearchQueries?.length
         );
-        if (config.model !== mdl) {
+        if (!config.model || config.model === 'auto') {
           saveAIConfig({ ...config, model: mdl });
         }
         return {
@@ -395,24 +397,38 @@ async function callLLMJsonDetailed(
         throw new Error('La API Key de Gemini no es válida o no tiene permisos. Revísala en "Ajustes IA".');
       }
       if (res.status === 429) {
-        throw new Error('Has alcanzado el límite de peticiones de Gemini (429). Espera unos segundos e inténtalo de nuevo.');
+        sawRateLimit = true;
+        rateLimitedModels.push(mdl);
+        lastErr = await res.text();
+        return null;
       }
       lastErr = await res.text();
       return null;
     };
 
-    for (const mdl of candidateModels.slice(0, 3)) {
+    for (const mdl of candidateModels.slice(0, 5)) {
       triedModels.add(mdl);
       const result = await callGeminiModel(mdl);
       if (result !== null) return result;
     }
 
-    // Descubrimiento dinámico acotado si los modelos iniciales devolvieron 404/error
+    // Descubrimiento dinámico acotado si los modelos iniciales devolvieron 404/429/error
     const dynamicModels = await fetchAvailableModelsForKey(config);
-    for (const mdl of dynamicModels.filter((m) => !triedModels.has(m)).slice(0, 2)) {
+    for (const mdl of dynamicModels.filter((m) => !triedModels.has(m)).slice(0, 3)) {
       triedModels.add(mdl);
       const result = await callGeminiModel(mdl);
       if (result !== null) return result;
+    }
+
+    if (sawRateLimit) {
+      if (/limit:\s*0/i.test(lastErr)) {
+        throw new Error(
+          'Tu clave de Gemini no tiene cuota activa para esos modelos (limit: 0). Si tienes Google AI Pro/Ultra, reclama tus créditos en aistudio.google.com o cambia de modelo en "Ajustes IA" (p. ej. gemini-2.5-flash-lite).'
+        );
+      }
+      throw new Error(
+        `Límite de peticiones de Gemini (429) alcanzado en los modelos probados (${rateLimitedModels.join(', ')}). Espera unos segundos o selecciona otro modelo en "Ajustes IA".`
+      );
     }
 
     throw new Error(`Error de Gemini API: ${lastErr}`);

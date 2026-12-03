@@ -21,6 +21,7 @@ interface LrcLibRawItem {
 
 const LRCLIB_BASE = 'https://lrclib.net/api/search';
 const LRCLIB_CLIENT = 'UKStreetEnglish/1.0 (https://github.com/aprende-en)';
+const ITUNES_SEARCH_BASE = 'https://itunes.apple.com/search';
 
 const NOISY_TITLE_PATTERNS = [
   'official music video',
@@ -137,9 +138,47 @@ async function queryLrcLib(query: string, timeoutMs: number): Promise<LrcLibRawI
   }
 }
 
+async function resolveSongViaItunes(
+  query: string,
+  timeoutMs: number = 4500
+): Promise<Array<{ trackName: string; artistName: string }>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(
+      `${ITUNES_SEARCH_BASE}?term=${encodeURIComponent(query)}&entity=song&limit=3`,
+      { signal: controller.signal }
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const rawList: Array<{ trackName?: string; artistName?: string }> = Array.isArray(data?.results)
+      ? data.results
+      : [];
+
+    const seen = new Set<string>();
+    const resolved: Array<{ trackName: string; artistName: string }> = [];
+    for (const item of rawList) {
+      const trackName = (item.trackName || '').trim();
+      const artistName = (item.artistName || '').trim();
+      if (!trackName || !artistName) continue;
+      const key = `${normalizeForMatch(artistName)}::${normalizeForMatch(trackName)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      resolved.push({ trackName, artistName });
+    }
+    return resolved;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Busca en tiempo real en LRCLIB (CORS habilitado, sin API key) candidatos de letras reales
  * ordenados por coincidencia de título/artista y limpieza del track.
+ * Si LRCLIB no devuelve coincidencias (por ejemplo, por una errata), resuelve el título oficial
+ * mediante iTunes Search API y vuelve a consultar LRCLIB.
  */
 export async function searchOnlineSongCandidates(
   rawQuery: string,
@@ -151,14 +190,37 @@ export async function searchOnlineSongCandidates(
   try {
     let rawResults = await queryLrcLib(trimmed, 6000);
     const cleaned = cleanSongQuery(trimmed);
+    let effectiveQuery = cleaned || trimmed;
 
     if (rawResults.length === 0 && cleaned && cleaned !== trimmed) {
       rawResults = await queryLrcLib(cleaned, 6000);
     }
 
+    if (rawResults.length === 0) {
+      const itunesMatches = await resolveSongViaItunes(cleaned || trimmed);
+      for (const match of itunesMatches.slice(0, 2)) {
+        const correctedQuery = `${match.trackName} ${match.artistName}`.trim();
+        rawResults = await queryLrcLib(correctedQuery, 6000);
+        if (rawResults.length === 0) {
+          const strippedTrack = cleanSongQuery(match.trackName);
+          if (strippedTrack) {
+            const fallbackQuery = `${strippedTrack} ${cleanSongQuery(match.artistName)}`.trim();
+            rawResults = await queryLrcLib(fallbackQuery, 6000);
+            if (rawResults.length > 0) {
+              effectiveQuery = fallbackQuery;
+              break;
+            }
+          }
+        } else {
+          effectiveQuery = correctedQuery;
+          break;
+        }
+      }
+    }
+
     if (rawResults.length === 0) return [];
 
-    const queryTokens = normalizeForMatch(cleaned || trimmed)
+    const queryTokens = normalizeForMatch(effectiveQuery)
       .split(' ')
       .filter((t) => t.length >= 2);
 
