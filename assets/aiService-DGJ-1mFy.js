@@ -1,0 +1,208 @@
+function e(e){if(!e)return null;let t=e.toLowerCase().trim(),n=t.match(/s?(\d+)[xe](\d+)/i);if(n)return{season:parseInt(n[1],10),episode:parseInt(n[2],10)};let r=t.match(/(?:temporada|season|temp|t)\s*[:#]?\s*(\d+)/i),i=t.match(/(?:episodio|episodi|capitulo|capítulo|episode|ep|cap|e)\s*[:#]?\s*(\d+)/i);return r&&i?{season:parseInt(r[1],10),episode:parseInt(i[1],10)}:r&&!i?{season:parseInt(r[1],10),episode:1}:!r&&i?{season:1,episode:parseInt(i[1],10)}:null}function t(e){return e.replace(/\(.*?\)/g,``).replace(/\[.*?\]/g,``).replace(/\b(?:serie|series|netflix|amazon|prime|hbo|max|apple\s*tv|disney\+?)\b/gi,``).trim()}async function n(e,t=4500){let n=new AbortController,r=setTimeout(()=>n.abort(),t);try{return await fetch(e,{signal:n.signal})}finally{clearTimeout(r)}}async function r(r,i){try{let a=e(i),o=t(r);if(!o)return null;let s=await n(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(o)}`);if(!s.ok)return null;let c=await s.json();if(!c||c.length===0)return null;let l=c.find(e=>e.show.name.toLowerCase()===o.toLowerCase()),u=l?l.show:c[0].show,d=await n(`https://api.tvmaze.com/shows/${u.id}/episodes`);if(!d.ok)return null;let f=await d.json();if(!Array.isArray(f)||f.length===0)return null;let p=a?f.find(e=>e.season===a.season&&e.number===a.episode):null;if(!p&&a&&(p=f.find(e=>e.season===a.season)||null),!p)return null;let m=(p.summary||``).replace(/<[^>]+>/g,` `).replace(/\s+/g,` `).trim();return{showName:u.name,episodeName:p.name||`Episodio ${p.number}`,season:p.season,number:p.number,summary:m||`Episodio ${p.number} de la temporada ${p.season} de ${u.name}.`,airdate:p.airdate,imageUrl:p.image?.medium||u.image?.medium}}catch(e){return console.warn(`No se pudo consultar TVMaze en vivo:`,e),null}}var i=[`official music video`,`official video`,`lyric video`,`official audio`,`remix`,`sped up`,`slowed`,`karaoke`,`instrumental`,`live`,`cover`,`nightcore`,`8d`];function a(e){return e.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g,``).replace(/\r/g,``).split(`
+`).map(e=>e.trim()).filter(Boolean).join(`
+`).trim()}function o(e){return e.toLowerCase().normalize(`NFD`).replace(/[\u0300-\u036f]/g,``).replace(/[^a-z0-9\s]/g,` `).replace(/\s+/g,` `).trim()}function s(e){return e.replace(/\(.*?\)/g,` `).replace(/\[.*?\]/g,` `).replace(/[—–-]/g,` `).replace(/\bby\b/gi,` `).replace(/\s+/g,` `).trim()}function c(e){return typeof e.plainLyrics==`string`&&e.plainLyrics.trim().length>0?e.plainLyrics.trim():typeof e.syncedLyrics==`string`&&e.syncedLyrics.trim().length>0?a(e.syncedLyrics):``}function l(e,t,n){let r=(e.trackName||``).trim(),a=(e.artistName||``).trim(),s=o(`${a} ${r}`),c=o(r),l=o(a),u=0;for(let e of t)e.length>=2&&s.includes(e)&&(u+=12);n.length>=120?u+=20:n.length>=40&&(u+=5);for(let e of i)c.includes(e)&&(u-=18);return l&&c&&!c.includes(l)&&!r.includes(` - `)&&(u+=10),e.plainLyrics&&e.plainLyrics.trim().length>0&&(u+=6),u}async function u(e,t){let n=new AbortController,r=setTimeout(()=>n.abort(),t);try{let t=await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(e)}`,{signal:n.signal,headers:{"Lrclib-Client":`UKStreetEnglish/1.0 (https://github.com/aprende-en)`}});if(!t.ok)return[];let r=await t.json();return Array.isArray(r)?r:[]}finally{clearTimeout(r)}}async function d(e,t=4500){let n=new AbortController,r=setTimeout(()=>n.abort(),t);try{let t=await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(e)}&entity=song&limit=3`,{signal:n.signal});if(!t.ok)return[];let r=await t.json(),i=Array.isArray(r?.results)?r.results:[],a=new Set,s=[];for(let e of i){let t=(e.trackName||``).trim(),n=(e.artistName||``).trim();if(!t||!n)continue;let r=`${o(n)}::${o(t)}`;a.has(r)||(a.add(r),s.push({trackName:t,artistName:n}))}return s}catch{return[]}finally{clearTimeout(r)}}async function f(e,t=5){let n=e.trim();if(!n)return[];try{let e=await u(n,6e3),r=s(n),i=r||n;if(e.length===0&&r&&r!==n&&(e=await u(r,6e3)),e.length===0){let t=await d(r||n);for(let n of t.slice(0,2)){let t=`${n.trackName} ${n.artistName}`.trim();if(e=await u(t,6e3),e.length===0){let t=s(n.trackName);if(t){let r=`${t} ${s(n.artistName)}`.trim();if(e=await u(r,6e3),e.length>0){i=r;break}}}else{i=t;break}}}if(e.length===0)return[];let a=o(i).split(` `).filter(e=>e.length>=2),f=e.filter(e=>e&&e.instrumental!==!0).map(e=>{let t=c(e);return{item:e,lyrics:t,score:l(e,a,t)}}).filter(e=>e.lyrics.length>=30);f.sort((e,t)=>t.score-e.score);let p=new Set,m=[];for(let e of f){let r=(e.item.trackName||n).trim(),i=(e.item.artistName||`Artista desconocido`).trim(),a=`${o(i)}::${o(r)}`;if(!p.has(a)&&(p.add(a),m.push({id:e.item.id,trackName:r,artistName:i,albumName:e.item.albumName?.trim()||void 0,duration:typeof e.item.duration==`number`?e.item.duration:void 0,plainLyrics:e.lyrics,source:`lrclib`}),m.length>=t))break}return m}catch(e){return console.warn(`No se pudo consultar LRCLIB en vivo:`,e),[]}}async function p(e){return(await f(e,1))[0]||null}var m=`engdrill_ai_config_v1`;function h(){try{let e=localStorage.getItem(m);if(e)return JSON.parse(e)}catch{}return{provider:`groq`,apiKey:``,model:`auto`}}function g(e){localStorage.setItem(m,JSON.stringify(e))}function _(e){let t=e.apiKey.trim();return t.startsWith(`AIza`)?{provider:`gemini`,baseUrl:`https://generativelanguage.googleapis.com/v1beta`,apiKey:t}:t.startsWith(`xai-`)?{provider:`xai`,baseUrl:`https://api.x.ai/v1`,apiKey:t}:t.startsWith(`sk-or-`)?{provider:`openrouter`,baseUrl:`https://openrouter.ai/api/v1`,apiKey:t}:t.startsWith(`gsk_`)?{provider:`groq`,baseUrl:`https://api.groq.com/openai/v1`,apiKey:t}:t.startsWith(`sk-`)?{provider:`openai`,baseUrl:`https://api.openai.com/v1`,apiKey:t}:e.provider===`gemini`?{provider:`gemini`,baseUrl:`https://generativelanguage.googleapis.com/v1beta`,apiKey:t}:e.provider===`openai`?{provider:`openai`,baseUrl:`https://api.openai.com/v1`,apiKey:t}:{provider:`groq`,baseUrl:`https://api.groq.com/openai/v1`,apiKey:t}}async function v(e,t={},n=18e3){let r=new AbortController,i=setTimeout(()=>r.abort(),n);try{return await fetch(e,{...t,signal:r.signal})}catch(e){throw e instanceof Error&&e.name===`AbortError`?Error(`La IA tardó más de ${Math.round(n/1e3)}s en responder. Reinténtalo o elige un modelo más rápido en Ajustes IA.`):e}finally{clearTimeout(i)}}async function y(e){let t=_(e);if(!t.apiKey)return[];if(t.provider===`gemini`)try{let e=await v(`${t.baseUrl}/models?key=${t.apiKey}`,{},8e3);if(!e.ok)return[`gemini-3.8-flash`,`gemini-3.5-flash-lite`,`gemini-4-hydrogen`,`gemini-2.5-flash-lite`];let n=((await e.json()).models||[]).filter(e=>{let t=e.supportedGenerationMethods,n=!Array.isArray(t)||t.includes(`generateContent`),r=(e.name||``).toLowerCase();return!(!n||!r.includes(`gemini`)||r.includes(`embedding`)||r.includes(`imagen`)||r.includes(`veo`)||r.includes(`lyria`)||r.includes(`tts`)||r.includes(`live`)||r.includes(`audio`)||r.includes(`transcribe`)||r.includes(`image`)||r.includes(`robotics`)||r.includes(`deep-research`)||r.includes(`2.0`)||r.includes(`1.5`)||r.includes(`1.0`))}).map(e=>(e.name||``).replace(`models/`,``)),r=[`gemini-3.8-flash`,`gemini-3.5-flash-lite`,`gemini-4-hydrogen`,`gemini-4-argon`,`gemini-4-neon`,`gemini-3.6-flash`,`gemini-2.5-flash`,`gemini-2.5-flash-lite`,`gemini-4-carbon`];return n.sort((e,t)=>{let n=r.findIndex(t=>e.toLowerCase().includes(t.toLowerCase())),i=r.findIndex(e=>t.toLowerCase().includes(e.toLowerCase()));return n!==-1&&i!==-1?n-i:n===-1?i===-1?e.localeCompare(t):1:-1}),n.length>0?n:[`gemini-3.8-flash`,`gemini-3.5-flash-lite`,`gemini-4-hydrogen`,`gemini-2.5-flash-lite`]}catch{return[`gemini-3.8-flash`,`gemini-3.5-flash-lite`,`gemini-4-hydrogen`,`gemini-2.5-flash-lite`]}try{let e=await v(`${t.baseUrl}/models`,{headers:{Authorization:`Bearer ${t.apiKey}`}},8e3);if(!e.ok)return[];let n=((await e.json()).data||[]).map(e=>e.id).filter(e=>{let t=e.toLowerCase();return!(t.includes(`whisper`)||t.includes(`tts`)||t.includes(`guard`)||t.includes(`embed`)||t.includes(`moderation`)||t.includes(`dall-e`)||t.includes(`audio`)||t.includes(`realtime`)||t.includes(`transcribe`)||t.includes(`playai`)||t.includes(`allam`))}),r=[`llama-3.3-70b-versatile`,`llama-3.1-8b-instant`,`gpt-4o-mini`,`gpt-4.1-mini`,`grok-3-mini`,`grok-3`,`grok-2-latest`,`meta-llama/llama-4-scout-17b-16e-instruct`,`meta-llama/llama-4-maverick-17b-128e-instruct`,`openai/gpt-oss-20b`,`openai/gpt-oss-120b`,`gemma2-9b-it`,`llama3-70b-8192`,`llama3-8b-8192`,`gpt-4o`,`qwen/qwen3-32b`,`qwen-qwq-32b`,`deepseek-r1-distill-llama-70b`];return n.sort((e,t)=>{let n=r.findIndex(t=>e.toLowerCase().includes(t.toLowerCase())),i=r.findIndex(e=>t.toLowerCase().includes(e.toLowerCase()));return n!==-1&&i!==-1?n-i:n===-1?i===-1?e.localeCompare(t):1:-1}),n}catch{return[]}}function b(e){let t=e.trim().replace(/<think>[\s\S]*?<\/think>/gi,``).trim(),n=t.match(/```(?:json)?\s*([\s\S]*?)```/i);if(n)return n[1].trim();let r=t.indexOf(`{`),i=t.lastIndexOf(`}`);return r!==-1&&i>r?t.slice(r,i+1):t}function x(e){let t=e?.candidates?.[0]?.content?.parts||[];return t.filter(e=>typeof e?.text==`string`&&!e.thought).map(e=>e.text).join(`
+`).trim()||t[0]?.text||`{}`}async function S(e,t,n,r){if(!n.apiKey.trim())throw Error(`No has configurado una API Key todavía. Haz clic en el botón "Ajustes IA" arriba a la derecha.`);let i=_(n),a=r?.temperature??.4,o=!!r?.useGoogleSearch,s=r?.timeoutMs??(o?32e3:22e3);if(i.provider===`gemini`){let r=[];n.model&&n.model!==`auto`&&n.model.includes(`gemini`)&&!n.model.includes(`2.0`)&&!n.model.includes(`1.5`)&&r.push(n.model);for(let e of[`gemini-3.8-flash`,`gemini-2.5-flash`,`gemini-2.5-flash-lite`,`gemini-3.5-flash-lite`,`gemini-4-hydrogen`,`gemini-4-argon`,`gemini-4-neon`])r.includes(e)||r.push(e);let c=``,l=!1,u=[],d=new Set,f=async(n,r)=>{let o=`${i.baseUrl}/models/${n}:generateContent?key=${i.apiKey}`,c=r?`
+
+IMPORTANT: Respond ONLY with a single valid JSON object. No markdown fences, no extra text.`:``,l={temperature:a};r||(l.responseMimeType=`application/json`);let u={contents:[{role:`user`,parts:[{text:`${e}\n\n${t}${c}`}]}],generationConfig:l};return r&&(u.tools=[{googleSearch:{}}]),v(o,{method:`POST`,headers:{"Content-Type":`application/json`},body:JSON.stringify(u)},s)},p=async e=>{let t=await f(e,o);if(o&&(t.status===400||t.status===403||t.status===429)&&(t=await f(e,!1)),t.ok){let r=await t.json(),i=x(r),a=r?.candidates?.[0]?.groundingMetadata,o=!!(a?.groundingChunks?.length||a?.webSearchQueries?.length);return n.model&&n.model!==`auto`||g({...n,model:e}),{json:b(i),usedWebSearch:o}}if(t.status===401||t.status===403)throw Error(`La API Key de Gemini no es válida o no tiene permisos. Revísala en "Ajustes IA".`);return t.status===429?(l=!0,u.push(e),c=await t.text(),null):(c=await t.text(),null)};for(let e of r.slice(0,5)){d.add(e);let t=await p(e);if(t!==null)return t}let m=await y(n);for(let e of m.filter(e=>!d.has(e)).slice(0,3)){d.add(e);let t=await p(e);if(t!==null)return t}throw l?/limit:\s*0/i.test(c)?Error(`Tu clave de Gemini no tiene cuota activa para esos modelos (limit: 0). Si tienes Google AI Pro/Ultra, reclama tus créditos en aistudio.google.com o cambia de modelo en "Ajustes IA" (p. ej. gemini-2.5-flash-lite).`):Error(`Límite de peticiones de Gemini (429) alcanzado en los modelos probados (${u.join(`, `)}). Espera unos segundos o selecciona otro modelo en "Ajustes IA".`):Error(`Error de Gemini API: ${c}`)}let c=!!(n.model&&n.model!==`auto`),l=[];if(c)l.push(n.model);else{let e=await y(n);l.push(...e)}l.length===0&&l.push(i.provider===`xai`?`grok-3-mini`:i.provider===`openai`?`gpt-4o-mini`:`llama-3.1-8b-instant`);let u=``,d=new Set;for(let r=0;r<l.length&&d.size<3;r++){let o=l[r];if(d.has(o))continue;d.add(o);let f=await v(`${i.baseUrl}/chat/completions`,{method:`POST`,headers:{"Content-Type":`application/json`,Authorization:`Bearer ${i.apiKey}`},body:JSON.stringify({model:o,temperature:a,messages:[{role:`system`,content:e+`
+IMPORTANT: Respond ONLY with a valid JSON object. No markdown, no extra text.`},{role:`user`,content:t}]})},s);if(f.ok){let e=(await f.json()).choices?.[0]?.message?.content||`{}`;return n.model!==o&&g({...n,model:o}),{json:b(e),usedWebSearch:!1}}let p=await f.text();if(u=`(${f.status}) ${p}`,f.status===401||f.status===403)throw Error(`La API Key introducida no es válida o ha caducado. Revisa la clave en "Ajustes IA".`);if(f.status===429)throw Error(`Límite temporal de peticiones alcanzado (429). Espera unos segundos e inténtalo de nuevo.`);if(c&&r===0&&(f.status===404||f.status===400)){let e=await y(n);for(let t of e)d.has(t)||l.push(t)}}throw Error(`No se pudo completar la petición con ningún modelo disponible: ${u}`)}async function C(e,t,n,r){return(await S(e,t,n,r)).json}function w(e,t){if(!e||!t)return!0;let n=e=>e.toLowerCase().replace(/[-–—]/g,` `).replace(/[.,!?;:'"’()]/g,``).replace(/\s+/g,` `).trim(),r=n(e),i=n(t);if(r===i)return!0;let a=r.split(` `),o=i.split(` `);if(a.length===o.length){let e=0,t=!0;for(let n=0;n<a.length;n++){let r=a[n],i=o[n];if(r!==i){if(Math.abs(r.length-i.length)<=1&&Math.max(r.length,i.length)>=5){let t=Math.abs(r.length-i.length),n=Math.min(r.length,i.length);for(let e=0;e<n;e++)r[e]!==i[e]&&t++;if(t<=2){e+=1;continue}}t=!1}}if(t&&e<=1)return!0}return!1}async function T(e,t){let n=h(),r=await C(`You are a creative Cambridge English story writer (A2+ to B2 Advanced) for Spanish speakers.
+Write an engaging 3-paragraph story at level ${e} rich in phrasal verbs, connectors, and target grammar structures of level ${e}.
+Also create 4 OPEN-ENDED QUESTIONS about the story where the student must WRITE full sentences in English (NOT fill-in-the-blank, NOT multiple choice).
+Return ONLY valid JSON with this structure:
+{
+  "title": "Engaging Story Title",
+  "genre": "Misterio / Vida Real / Viajes / etc.",
+  "paragraphs": [
+    "Paragraph 1...",
+    "Paragraph 2...",
+    "Paragraph 3..."
+  ],
+  "annotations": [
+    {
+      "phrase": "exact substring from one of the paragraphs",
+      "type": "grammar" | "phrasal_verb" | "connector" | "vocab",
+      "label": "Name of structure or phrasal verb",
+      "explanationEs": "Why it is used here in Spanish"
+    }
+  ],
+  "openQuestions": [
+    {
+      "questionEn": "Open question in English about the story or asking what the student would have done...",
+      "questionEs": "Traducción de la pregunta al español",
+      "targetStructureHint": "Pista: Responde usando una frase completa (ej. usando Past Perfect / un condicional / un phrasal verb del texto)",
+      "sampleIdealAnswer": "A complete model sentence in English answering the question."
+    }
+  ]
+}`,`Level: ${e}. Topic/Genre preference: "${t||`Una historia interesante con giro inesperado en la vida cotidiana, viajes o trabajo`}".
+Ensure there are at least 5 annotations whose "phrase" matches exact substrings inside the paragraphs, and 4 openQuestions that require writing full sentences.`,n),i=JSON.parse(r);return{id:`ai-story-${Date.now()}`,level:e,title:i.title||`Historia Generada por IA`,genre:i.genre||`Narrativa IA`,paragraphs:Array.isArray(i.paragraphs)&&i.paragraphs.length>0?i.paragraphs:[`Once upon a time...`],annotations:Array.isArray(i.annotations)?i.annotations:[],openQuestions:(Array.isArray(i.openQuestions)?i.openQuestions:[]).map((e,t)=>({id:`ai-sq-${Date.now()}-${t}`,questionEn:e.questionEn||`What happened in the story?`,questionEs:e.questionEs||`¿Qué ocurrió en la historia?`,targetStructureHint:e.targetStructureHint||`Escribe una frase completa en inglés.`,sampleIdealAnswer:e.sampleIdealAnswer||``}))}}async function E(e,t,n,r){let i=h(),a=await C(`You are a practical, real-world English coach evaluating a Spanish student's written answer to a reading comprehension & reflection question (Level ${r}).
+CRITICAL RULE — NON-PEDANTIC ORTHOGRAPHY:
+The student uses English for everyday life and work, NOT academic proofreading.
+- NEVER mark missing or extra hyphens as errors (e.g., "second hand" vs "second-hand", "well known" vs "well-known" are 100% VALID).
+- NEVER mark missing apostrophes in contractions ("dont", "cant", "im"), capitalization, commas/periods, or minor 1-letter keyboard typos as errors.
+- ONLY report real grammatical, verb tense, preposition, word order, or vocabulary mistakes in "errorsFound".
+
+Evaluate BOTH:
+1) Whether their answer makes sense according to the story.
+2) Real grammatical, preposition, or vocabulary errors in their sentence (ignoring trivial punctuation/hyphens).
+Return ONLY valid JSON:
+{
+  "isContentAccurate": true,
+  "scoreOutOf10": 8,
+  "correctedUserSentence": "The student's sentence with real grammar/vocabulary errors fixed",
+  "b2UpgradeSentence": "How a B2/B2+ native speaker would express the same idea using rich grammar/phrasal verbs",
+  "feedbackEs": "Explicación clara y directa en español sobre si ha respondido bien a la pregunta y qué tal la gramática práctica (sin ser tiquismiquis con guiones o puntuación)",
+  "errorsFound": [
+    {
+      "wrong": "exact real grammar/vocabulary error from student",
+      "right": "corrected part",
+      "whyEs": "Por qué estaba mal explicado en español"
+    }
+  ]
+}`,`Story Text:
+"""
+${e.join(`
+
+`)}
+"""
+Question: "${t}"
+Student's Written Answer: "${n}"`,i),o=JSON.parse(a),s=Array.isArray(o.errorsFound)?o.errorsFound:[],c=s.filter(e=>!w(e.wrong||``,e.right||``)),l=typeof o.scoreOutOf10==`number`?o.scoreOutOf10:8;return s.length>0&&c.length===0&&l<9&&(l=9.5),{isContentAccurate:o.isContentAccurate!==!1,scoreOutOf10:l,correctedUserSentence:o.correctedUserSentence||n,b2UpgradeSentence:o.b2UpgradeSentence||n,feedbackEs:o.feedbackEs||`Respuesta revisada.`,errorsFound:c}}async function D(e,t=50,n=[]){let r=h(),i=await C(`You are a native British English teacher creating practical vocabulary cards for a Spanish speaker.
+The user requested vocabulary on: "${e}".
+Generate ${t} distinct, useful vocabulary items or expressions.
+CRITICAL INSTRUCTION: Do NOT include any of these words that the user already learned:
+${n.slice(0,120).join(`, `)}
+
+Return ONLY valid JSON with this exact structure:
+{
+  "words": [
+    {
+      "es": "Traducción clara y directa en español cotidiano",
+      "en": "English word, past verb, or expression (lowercase unless proper noun)",
+      "acceptedAnswers": ["en", "alternative form without to", "synonym"],
+      "pron": "Pronunciación fonética escrita en español con tildes para leerla tal cual (ej. 'uént', 'túk', 'nó-ledzh', 'bi-jéi-vior')",
+      "partOfSpeech": "verb" | "noun" | "adjective" | "connector" | "expression",
+      "exampleEn": "Natural everyday British English sentence using the word",
+      "exampleEs": "Traducción natural al español de la frase"
+    }
+  ]
+}`,`Generate ${t} new words for topic: "${e}". Make sure phonetic pronunciations are in Spanish syllables with tildes on stressed syllables (e.g. 'nó-ledzh', 'túk', 'uént').`,r),a=JSON.parse(i);return(Array.isArray(a.words)?a.words:[]).map(t=>({es:t.es||``,en:(t.en||``).trim(),acceptedAnswers:Array.isArray(t.acceptedAnswers)&&t.acceptedAnswers.length>0?t.acceptedAnswers:[(t.en||``).trim()],pron:t.pron||``,category:e.toLowerCase().includes(`pasado`)?`past_verbs`:`custom_ai`,partOfSpeech:t.partOfSpeech||(e.toLowerCase().includes(`verbo`)?`verb`:`noun`),exampleEn:t.exampleEn||``,exampleEs:t.exampleEs||``}))}async function O(e,t){let n=h(),r=await C(`You are a British English tutor. The student is reading a text and encountered a word or expression they don't know: "${e}".
+Provide a concise, practical breakdown for a Spanish speaker.
+Return ONLY valid JSON:
+{
+  "meaningEs": "Significado exacto en español dentro de este contexto",
+  "pron": "Pronunciación fonética en español con tildes (ej. 'nó-ledzh')",
+  "partOfSpeech": "verbo / sustantivo / adjetivo / conector / phrasal verb",
+  "exampleEn": "Another natural short sentence using this word",
+  "exampleEs": "Traducción al español de la frase"
+}`,`Word: "${e}". Context in story: "${t.slice(0,300)}"`,n),i=JSON.parse(r);return{meaningEs:i.meaningEs||`Significado no disponible`,pron:i.pron||``,partOfSpeech:i.partOfSpeech||`palabra`,exampleEn:i.exampleEn||``,exampleEs:i.exampleEs||``}}var k=new Set([`a`,`an`,`the`,`to`,`of`,`in`,`on`,`at`,`for`,`and`,`or`,`my`,`your`,`me`,`you`,`it`,`is`,`be`]);function A(e){return e.toLowerCase().replace(/[’‘`]/g,`'`).replace(/[^a-z0-9'\s]/g,` `).replace(/\s+/g,` `).trim()}function j(e){if(!e)return!1;let t=e.trim();return t.length>=120||t.split(/\r?\n/).map(e=>e.trim()).filter(Boolean).length>=3}function M(e,t){let n=A(e),r=A(t);if(!n||!r)return!1;if(r.includes(n))return!0;let i=n.replace(/'/g,``),a=r.replace(/'/g,``);if(i&&a.includes(i))return!0;let o=i.split(` `).filter(Boolean),s=o.length>1?o.filter(e=>!k.has(e)&&e.length>=2):o;if(s.length===0)return!1;let c=a.split(` `).filter(Boolean);return s.every(e=>{let t=e.slice(0,Math.max(3,e.length-2));return c.some(n=>n===e||n.startsWith(t))})}async function N(e,t,n,i,a,o){let s=h(),c=a||null;if(!c&&t===`series`)try{c=await r(e,n)}catch{}let l=t===`song`&&j(i),u=o||null;if(t===`song`&&!u&&!l)try{u=await p(e)}catch{}let d=t===`song`?u?.plainLyrics?u.plainLyrics.slice(0,6e3):l?i.trim().slice(0,6e3):``:``,f=!d&&!c&&!i?.trim(),m=t===`series`?`TV series episode`:t===`movie`?`movie / film`:`song / music track`,g=c?`
+=== VERIFIED OFFICIAL EPISODE DATA (From Live TV Database) ===
+Show: "${c.showName}"
+Episode: Season ${c.season}, Episode ${c.number} — "${c.episodeName}"
+Official Synopsis: "${c.summary}"
+Air date: ${c.airdate||`Recent`}
+MANDATORY: You MUST translate and adapt this official synopsis into Spanish for "synopsisEs" and base your questions and vocabulary directly on this confirmed plot, characters, and events!
+`:d?`
+=== VERIFIED SONG LYRICS ${u?`(LRCLIB: "${u.trackName}" by ${u.artistName})`:`(Provided by user)`} ===
+"""
+${d}
+"""
+MANDATORY LYRIC GROUNDING RULES (ZERO HALLUCINATIONS):
+1. Base "synopsisEs" STRICTLY on what these exact lyrics actually say, mean, and express. NEVER invent metaphors or themes based on words in the song title!
+2. EVERY single item in "words" MUST appear verbatim (or inflected) inside the lyrics above. NEVER invent words that are not in the lyrics.
+3. For each word, "sceneContextEn" MUST quote the exact lyric line(s) from above where that word appears.
+4. All 3 "questions" MUST be grounded in what these lyrics actually say, the situation/emotion they describe, or the student's reaction to them.
+`:``,_=t===`song`?`
+CRITICAL RULES FOR SONGS AGAINST HALLUCINATIONS:
+1. NEVER GUESS A SONG'S MEANING FROM WORDS IN ITS TITLE:
+   - Song titles are often metaphors, inside references, or aesthetics (e.g. a song with flower/color words in the title may actually be about desire, heartbreak, loyalty, nightlife, or street life).
+   - If VERIFIED SONG LYRICS are provided above, follow them 100% strictly.
+   - If NO verified lyrics are provided above:
+     * If you have web search available, search and verify the real lyrics of "${e}" first.
+     * If you do NOT have verified lyrics and are NOT 100% certain of the real lyrics, DO NOT fabricate lyric lines, themes, or vocabulary. Set "synopsisEs" to an honest note in Spanish explaining that the exact lyrics of "${e}" could not be verified automatically and advising the user to paste the lyrics in "Corregir aquí", and keep vocabulary strictly limited to expressions you are genuinely certain appear in the track (or common music-listening vocabulary clearly labelled).
+2. STRICTLY HONOR USER CORRECTIONS & PASTED LYRICS:
+   - If the user pasted lyrics or corrected the meaning, follow the user's text 100%.`:`
+CRITICAL RULES AGAINST REFUSALS & HALLUCINATIONS:
+1. STRICT ZERO-TOLERANCE PROHIBITION ON REFUSALS:
+   - NEVER EVER reply with refusal text like "Lo siento, no dispongo de información...", "No tengo datos sobre este episodio...", "I do not have enough information...", or "As an AI, I cannot...".
+   - The user is using this app to study English. A refusal is a fatal bug in the user experience.
+   - If the season or episode is brand new, very recent, or not in your pre-training memory:
+     * If VERIFIED OFFICIAL EPISODE DATA is provided above, USE IT 100%.
+     * If NO verified data was found and the user provided no notes, use web search if available; otherwise, use the authentic universe, core characters, themes, and conflicts of "${e}" to generate a realistic, immersive scenario in Spanish, and extract authentic colloquial/street English words and questions fitting that world.
+
+2. DISTINGUISH ADAPTATIONS CAREFULLY:
+   - "The Gentlemen" Netflix TV series (Guy Ritchie): Stars Eddie Horniman (Duke of Halstead / Theo James), Susie Glass (Kaya Scodelario), Bobby Glass (Ray Winstone), Freddy Horniman (Daniel Ings), Geoff Seacombe (Vinnie Jones).
+     * Season 1: Eddie inherits the Halstead estate, uncovers the weed empire underneath, and pays off Freddy's debt.
+     * Season 2: Eddie and Susie expand their criminal empire into Europe and Italy:
+       - S2 Episode 1 ("The Road to Kingdom"): Eddie hosts a lavish, high-stakes shooting party at Halstead estate with Italian mafia figures and an Arab Sheikh to secure political peerage and international distribution.
+       - S2 Episode 2 ("There's a Rat in the Kitchen"): Eddie travels to Milan alongside Susie Glass to strike a dangerous pact with Mafia boss Marco Moretti, while back in England Freddy deals with recovery and sudden betrayals.
+     * CRITICAL: Do NOT confuse with the 2019 movie! Mickey Pearson (Matthew McConaughey) and Ray (Charlie Hunnam) are from the 2019 MOVIE, NOT the Netflix series! In the Netflix series the protagonists are always Eddie Horniman and Susie Glass.
+
+3. STRICTLY HONOR USER CORRECTIONS:
+   - If the user provides notes or corrections about what actually happened, your synopsis, vocabulary and questions MUST be 100% faithful to the user's notes and the real characters. Never invent imaginary plots when the user gave real details.`,v=await S(`You are a native British English linguist and pop culture tutor.
+The student is watching or listening to:
+- Title: "${e}"
+- Media Type: ${t} (${m})
+${t===`series`?`- Episode / Season / Chapter: "${n}"`:t===`song`?`- Artist / Scope: "${n||`Canción completa`}"`:`- Scope: Full movie ("${n||`Película completa`}")`}
+${i&&!l?`- Additional user notes / context: "${i}"`:``}
+${g}
+${_}
+
+4. AUTHENTIC UK / GENRE VOCABULARY:
+   - Pick genuine slang, idioms or expressions from the real dialogue or lyrics of that work.
+
+Generate a rich, authentic study session for this specific work.
+You must provide:
+1. "synopsisEs": A concise 2-3 sentence summary in Spanish of what happens in this episode/movie or what this song is actually about (its real tone, story, or message based on the lyrics).
+2. "words": 6 to 8 UNCOMMON, colloquial, slang, idiomatic, phrasal verb, lyrical metaphor or distinctive English words/phrases actually used in this work. (Do NOT include basic A1/A2 words like "house", "car", "eat").
+   For each word:
+   - "id": "mw-1", "mw-2", etc.
+   - "wordEn": English word, phrasal verb or idiom (if verified lyrics are provided, MUST appear in those lyrics!)
+   - "pron": Phonetic guide in Spanish syllables with tildes (e.g. "kə-lét-ə-rəl", "gí-ser", "lé-və-ridzh")
+   - "partOfSpeech": "noun" | "verb" | "adjective" | "expression" | "slang"
+   - "acceptedMeaningsEs": array of accepted short Spanish meanings/translations the student might type (e.g. ["garantía", "aval", "fianza", "prenda"])
+   - "primaryMeaningEs": clear definition in Spanish
+   - "sceneContextEn": exact lyric line or sample sentence showing how it is used in context
+   - "sceneContextEs": natural Spanish translation of that sentence
+   - "explanationWhyEs": why it is used here, nuance or street usage
+3. "questions": 3 EASYGOING, CONVERSATIONAL comprehension questions in everyday B1/B2 English — just like chatting casually with a friend who asks you about the show, movie, or song.
+   STRICT RULES FOR QUESTIONS (VERY IMPORTANT):
+   - Keep every question SHORT, CLEAR, and DOWN-TO-EARTH (max ~15 words in "questionEn").
+   - Someone who just watched or listened to it must be able to answer effortlessly in 1–2 simple sentences.
+   - Ask about clear main events, simple character feelings/actions, or (for songs) what the song actually talks about, its mood/story, or a casual personal opinion.
+   - STRICTLY FORBIDDEN: NO academic or literary-criticism questions, NO comparative essays, NO complex or formal vocabulary (NEVER use words like "depiction", "villainy", "pivotal", "alter the traditional", "descent into", "portrayal", "subvert", "juxtaposition", "thematic").
+   For each question:
+   - "id": "mq-1", "mq-2", "mq-3"
+   - "questionEn": Short, casual question in everyday English
+   - "questionEs": Natural, casual translation in Spanish
+   - "sceneHintEs": Friendly, concrete 1-line memory cue in plain Spanish (e.g. "Recuerda la escena del bar cuando..." o "Piensa en el estribillo...") — NO essay instructions
+   - "sampleIdealAnswerEn": Short, natural 1–2 sentence conversational answer in everyday B1/B2 English
+   - "targetGrammarHint": Simple grammar tip in Spanish (e.g. "Responde en 1 o 2 frases sencillas usando Past Simple" o "Usa Present Simple para hablar del mensaje")
+
+Return ONLY valid JSON matching this structure.`,t===`series`?`Generate episode analysis for "${e}" - "${n}". Keep vocabulary interesting/colloquial, and keep the 3 questions super relaxed, short, and conversational (like a friend asking what happened).`:t===`movie`?`Generate movie analysis for the film "${e}". Keep vocabulary interesting/colloquial, and keep the 3 questions super relaxed, short, and conversational (like a friend asking what happened).`:`Generate song analysis for the song "${e}". ${d?`Use ONLY the verified lyrics provided above for synopsisEs, words (exact terms from those lyrics + exact lyric lines in sceneContextEn), and questions.`:`Verify the real lyrics before analyzing; never guess the meaning from words in the title.`} Keep the 3 questions super relaxed, short, and conversational.`,s,{temperature:.2,useGoogleSearch:f,timeoutMs:f?32e3:25e3}),y=JSON.parse(v.json),b=(y.synopsisEs||``).trim(),x=/no dispongo|no poseo|no tengo informaci[oó]n|lo siento|i do not have|cannot provide|sin informaci[oó]n/i.test(b);t===`song`?b||=d?`Análisis de "${e}" basado directamente en su letra real y expresiones principales.`:`No se pudo verificar automáticamente la letra exacta de "${e}". Usa "Corregir aquí" para pegar la letra real o buscarla y evitar errores.`:(!b||x)&&(b=c?.summary?`En "${c.episodeName}" (${c.showName} T${c.season}E${c.number}): ${c.summary}`:`${t===`series`?`Episodio ambientado`:`Película ambientada`} en el universo de ${e}, donde los personajes se enfrentan a intensas situaciones características de la trama.`);let C=Array.isArray(y.words)?y.words.map((e,t)=>({id:e.id||`mw-${t+1}`,wordEn:(e.wordEn||``).trim(),pron:e.pron||``,partOfSpeech:e.partOfSpeech||`expression`,acceptedMeaningsEs:Array.isArray(e.acceptedMeaningsEs)&&e.acceptedMeaningsEs.length>0?e.acceptedMeaningsEs:[e.primaryMeaningEs||``],primaryMeaningEs:e.primaryMeaningEs||``,sceneContextEn:e.sceneContextEn||``,sceneContextEs:e.sceneContextEs||``,explanationWhyEs:e.explanationWhyEs||``})):[],w=C;if(t===`song`&&d&&C.length>0){let e=C.filter(e=>M(e.wordEn,d));e.length>=3&&(w=e)}let T=`unverified`,E=`Sin letra/ficha verificada`;return u?(T=`verified_lyrics`,E=`Letra real verificada (${u.trackName} — ${u.artistName})`):l?(T=`user_lyrics`,E=`Basado en la letra que pegaste`):c?(T=`verified_tv`,E=`Ficha oficial TVMaze (S${c.season}E${c.number})`):v.usedWebSearch?(T=`web_search`,E=`Contrastado con búsqueda web de Gemini`):i?.trim()&&(T=`user_lyrics`,E=`Basado en tus notas`),{id:`media-session-${Date.now()}-${Math.random().toString(36).slice(2,6)}`,createdAt:Date.now(),mediaTitle:e,mediaType:t,episodeOrPart:n,synopsisEs:b,words:w,questions:Array.isArray(y.questions)?y.questions.map((e,n)=>({id:e.id||`mq-${n+1}`,questionEn:e.questionEn||``,questionEs:e.questionEs||``,sceneHintEs:e.sceneHintEs||``,sampleIdealAnswerEn:e.sampleIdealAnswerEn||``,targetGrammarHint:e.targetGrammarHint||(t===`song`?`Responde en inglés usando expresiones de la canción.`:`Escribe tu respuesta en inglés en pasado.`)})):[],sourceStatus:T,sourceLabel:E}}async function P(e,t,n,r,i){let a=h(),o=await C(`You are a friendly, non-pedantic British English teacher correcting a student's casual answer about a TV show / movie / song.
+Work/Title: "${e}" (${t})
+Question: "${n}"
+Reference Answer: "${i}"
+Student's Answer in English: "${r}"
+
+Evaluate the student's answer in an encouraging, practical way:
+1. Is the content generally accurate or reasonable for this episode, movie, or song's meaning (or a valid personal opinion)? Do NOT expect a long academic essay—1 or 2 simple sentences are totally fine.
+2. Correct clear grammar, spelling, tense, and vocabulary mistakes (ignore minor punctuation like missing commas or hyphens).
+3. Provide a fair score from 1 to 10.
+4. Provide a clean corrected version of the user's sentence.
+5. Provide a natural everyday British English / B2 upgrade sentence (keep it conversational, not stiff/academic).
+6. List all errors found: { wrong, right, whyEs }.
+7. Provide encouraging and clear feedback in Spanish.
+
+Return ONLY a valid JSON object:
+{
+  "isContentAccurate": true,
+  "scoreOutOf10": 8,
+  "correctedUserSentence": "Sentence without mistakes",
+  "b2UpgradeSentence": "Natural native British phrasing",
+  "feedbackEs": "Feedback en español claro",
+  "errorsFound": [
+    {
+      "wrong": "word or phrase with error",
+      "right": "correction",
+      "whyEs": "explicación en español"
+    }
+  ]
+}`,`Evaluate: "${r}" for question: "${n}" in "${e}" (${t})`,a),s=JSON.parse(o);return{isContentAccurate:s.isContentAccurate??!0,scoreOutOf10:s.scoreOutOf10??7,correctedUserSentence:s.correctedUserSentence||r,b2UpgradeSentence:s.b2UpgradeSentence||i,feedbackEs:s.feedbackEs||`Respuesta revisada.`,errorsFound:Array.isArray(s.errorsFound)?s.errorsFound:[]}}function F(e,t){let n=e=>e.toLowerCase().normalize(`NFD`).replace(/[\u0300-\u036f]/g,``).replace(/[.,/#!$%^&*;:{}=\-_`~()?"'’]/g,``).trim(),r=n(e);return r?t.some(e=>{let t=n(e);if(!t)return!1;if(r===t||r.includes(t)||t.includes(r))return!0;let i=r.split(/\s+/).filter(e=>e.length>2),a=t.split(/\s+/).filter(e=>e.length>2);return i.some(e=>a.includes(e))}):!1}export{y as a,N as c,p as d,f,O as i,h as l,P as n,T as o,r as p,E as r,D as s,F as t,g as u};
