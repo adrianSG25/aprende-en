@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   DictionaryWord,
   DICTIONARY_CATEGORIES,
@@ -123,6 +123,11 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
   const [drillAnswered, setDrillAnswered] = useState(false);
   const [drillCorrect, setDrillCorrect] = useState(false);
 
+  const quizInputRef = useRef<HTMLInputElement>(null);
+  const drillInputRef = useRef<HTMLInputElement>(null);
+  const shouldFocusQuizRef = useRef(false);
+  const shouldFocusDrillRef = useRef(false);
+
   const allWords = useMemo(() => {
     return [...customWords, ...DICTIONARY_WORDS];
   }, [customWords]);
@@ -183,13 +188,14 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
     }
   };
 
-  const handleNextQuiz = () => {
+  const handleNextQuiz = useCallback(() => {
+    shouldFocusQuizRef.current = true;
     setQuizIndex((prev) => prev + 1);
     setQuizInput('');
     setShowPhoneticHint(false);
     setQuizAnswered(false);
     setQuizCorrect(false);
-  };
+  }, []);
 
   const handleDrillSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -215,7 +221,8 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
     }
   };
 
-  const handleNextDrill = () => {
+  const handleNextDrill = useCallback(() => {
+    shouldFocusDrillRef.current = true;
     const curReps = drillReps[currentDrillWord?.id || ''] || 0;
     if (curReps >= 3) {
       setDrillIndex((prev) => prev + 1);
@@ -223,7 +230,60 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
     setDrillInput('');
     setDrillAnswered(false);
     setDrillCorrect(false);
-  };
+  }, [drillReps, currentDrillWord]);
+
+  useEffect(() => {
+    if (activeTab === 'quiz' && !quizAnswered && shouldFocusQuizRef.current) {
+      shouldFocusQuizRef.current = false;
+      quizInputRef.current?.focus();
+    }
+  }, [activeTab, quizAnswered, quizIndex]);
+
+  useEffect(() => {
+    if (activeTab === 'drill' && !drillAnswered && shouldFocusDrillRef.current) {
+      shouldFocusDrillRef.current = false;
+      drillInputRef.current?.focus();
+    }
+  }, [activeTab, drillAnswered, drillIndex]);
+
+  useEffect(() => {
+    const canAdvanceQuiz = activeTab === 'quiz' && quizAnswered && Boolean(currentQuizWord);
+    const canAdvanceDrill = activeTab === 'drill' && drillAnswered && Boolean(currentDrillWord);
+    if ((!canAdvanceQuiz && !canAdvanceDrill) || showAIModal) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || e.repeat || e.isComposing) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (document.querySelector('dialog[open]')) return;
+
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest('button, a, input, textarea, select, [role="button"]')
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      if (canAdvanceQuiz) {
+        handleNextQuiz();
+      } else if (canAdvanceDrill) {
+        handleNextDrill();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    activeTab,
+    quizAnswered,
+    drillAnswered,
+    currentQuizWord,
+    currentDrillWord,
+    showAIModal,
+    handleNextQuiz,
+    handleNextDrill
+  ]);
 
   const handleGenerateVocabulary = async () => {
     if (!aiTopic.trim()) return;
@@ -517,6 +577,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
                 Escribe la palabra en inglés
               </label>
               <input
+                ref={quizInputRef}
                 id="vocab-quiz-input"
                 name="vocabQuizInput"
                 type="text"
@@ -588,7 +649,12 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
                 <p className="text-[var(--ink-muted)] italic">{currentQuizWord.exampleEs}</p>
               </div>
 
-              <button type="button" onClick={handleNextQuiz} className="btn btn-dark w-full">
+              <button
+                type="button"
+                onClick={handleNextQuiz}
+                aria-keyshortcuts="Enter"
+                className="btn btn-dark w-full"
+              >
                 <span>Siguiente término</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -643,6 +709,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
                 Repetición en inglés
               </label>
               <input
+                ref={drillInputRef}
                 id="vocab-drill-input"
                 name="vocabDrillInput"
                 type="text"
@@ -699,7 +766,12 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
                 )}
               </div>
 
-              <button type="button" onClick={handleNextDrill} className="btn btn-dark w-full">
+              <button
+                type="button"
+                onClick={handleNextDrill}
+                aria-keyshortcuts="Enter"
+                className="btn btn-dark w-full"
+              >
                 <span>
                   {(drillReps[currentDrillWord.id] || 0) >= 3
                     ? 'Siguiente palabra'
