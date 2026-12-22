@@ -64,6 +64,33 @@ function getPartOfSpeechLabel(item: DictionaryWord): string {
   return 'Conector';
 }
 
+function filterPracticeWords(
+  words: DictionaryWord[],
+  category: string,
+  customWords: DictionaryWord[]
+): DictionaryWord[] {
+  if (category === 'all') return words;
+  return words.filter(
+    (w) =>
+      w.category === category ||
+      (category === 'custom_ai' &&
+        (w.category === 'custom_ai' || customWords.some((c) => c.id === w.id)))
+  );
+}
+
+function shuffleWords(words: DictionaryWord[], avoidFirstId?: string): DictionaryWord[] {
+  const copy = [...words];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  if (avoidFirstId && copy.length > 1 && copy[0].id === avoidFirstId) {
+    const swapIdx = 1 + Math.floor(Math.random() * (copy.length - 1));
+    [copy[0], copy[swapIdx]] = [copy[swapIdx], copy[0]];
+  }
+  return copy;
+}
+
 const AI_QUICK_TOPICS = [
   {
     id: 'past',
@@ -122,6 +149,8 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
   const [drillReps, setDrillReps] = useState<Record<string, number>>({});
   const [drillAnswered, setDrillAnswered] = useState(false);
   const [drillCorrect, setDrillCorrect] = useState(false);
+  const [quizWords, setQuizWords] = useState<DictionaryWord[]>([]);
+  const [drillWords, setDrillWords] = useState<DictionaryWord[]>([]);
 
   const quizInputRef = useRef<HTMLInputElement>(null);
   const drillInputRef = useRef<HTMLInputElement>(null);
@@ -149,21 +178,53 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
     });
   }, [allWords, selectedCategory, searchQuery, customWords]);
 
-  const practiceWords = useMemo(() => {
-    if (selectedCategory === 'all') return allWords;
-    return allWords.filter(
-      (w) =>
-        w.category === selectedCategory ||
-        (selectedCategory === 'custom_ai' &&
-          (w.category === 'custom_ai' || customWords.some((c) => c.id === w.id)))
-    );
-  }, [allWords, selectedCategory, customWords]);
+  const practiceWords = useMemo(
+    () => filterPracticeWords(allWords, selectedCategory, customWords),
+    [allWords, selectedCategory, customWords]
+  );
+
+  const activeQuizWords = quizWords.length > 0 ? quizWords : practiceWords;
+  const activeDrillWords = drillWords.length > 0 ? drillWords : practiceWords;
 
   const currentQuizWord: DictionaryWord | undefined =
-    practiceWords[quizIndex % (practiceWords.length || 1)];
+    activeQuizWords[quizIndex % (activeQuizWords.length || 1)];
 
   const currentDrillWord: DictionaryWord | undefined =
-    practiceWords[drillIndex % (practiceWords.length || 1)];
+    activeDrillWords[drillIndex % (activeDrillWords.length || 1)];
+
+  const handleSelectTab = (tab: 'study' | 'quiz' | 'drill') => {
+    setActiveTab(tab);
+    if (tab === 'quiz') {
+      setQuizWords(shuffleWords(practiceWords));
+      setQuizIndex(0);
+      setQuizInput('');
+      setShowPhoneticHint(false);
+      setQuizAnswered(false);
+      setQuizCorrect(false);
+    } else if (tab === 'drill') {
+      setDrillWords(shuffleWords(practiceWords));
+      setDrillIndex(0);
+      setDrillInput('');
+      setDrillAnswered(false);
+      setDrillCorrect(false);
+    }
+  };
+
+  const handleSelectCategory = (category: string) => {
+    const nextPractice = filterPracticeWords(allWords, category, customWords);
+    setSelectedCategory(category);
+    setQuizWords(shuffleWords(nextPractice));
+    setQuizIndex(0);
+    setQuizInput('');
+    setShowPhoneticHint(false);
+    setQuizAnswered(false);
+    setQuizCorrect(false);
+    setDrillWords(shuffleWords(nextPractice));
+    setDrillIndex(0);
+    setDrillInput('');
+    setDrillAnswered(false);
+    setDrillCorrect(false);
+  };
 
   const handleQuizSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -190,12 +251,17 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
 
   const handleNextQuiz = useCallback(() => {
     shouldFocusQuizRef.current = true;
-    setQuizIndex((prev) => prev + 1);
+    if (quizIndex + 1 >= activeQuizWords.length) {
+      setQuizWords(shuffleWords(practiceWords, currentQuizWord?.id));
+      setQuizIndex(0);
+    } else {
+      setQuizIndex((prev) => prev + 1);
+    }
     setQuizInput('');
     setShowPhoneticHint(false);
     setQuizAnswered(false);
     setQuizCorrect(false);
-  }, []);
+  }, [quizIndex, activeQuizWords.length, practiceWords, currentQuizWord]);
 
   const handleDrillSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -225,12 +291,17 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
     shouldFocusDrillRef.current = true;
     const curReps = drillReps[currentDrillWord?.id || ''] || 0;
     if (curReps >= 3) {
-      setDrillIndex((prev) => prev + 1);
+      if (drillIndex + 1 >= activeDrillWords.length) {
+        setDrillWords(shuffleWords(practiceWords, currentDrillWord?.id));
+        setDrillIndex(0);
+      } else {
+        setDrillIndex((prev) => prev + 1);
+      }
     }
     setDrillInput('');
     setDrillAnswered(false);
     setDrillCorrect(false);
-  }, [drillReps, currentDrillWord]);
+  }, [drillReps, currentDrillWord, drillIndex, activeDrillWords.length, practiceWords]);
 
   useEffect(() => {
     if (activeTab === 'quiz' && !quizAnswered && shouldFocusQuizRef.current) {
@@ -326,11 +397,21 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
         quids: progress.quids + 2
       });
 
-      if (aiTopic.toLowerCase().includes('pasado')) {
-        setSelectedCategory('past_verbs');
-      } else {
-        setSelectedCategory('custom_ai');
-      }
+      const nextCategory = aiTopic.toLowerCase().includes('pasado') ? 'past_verbs' : 'custom_ai';
+      const nextAllWords = [...updated, ...DICTIONARY_WORDS];
+      const nextPractice = filterPracticeWords(nextAllWords, nextCategory, updated);
+      setSelectedCategory(nextCategory);
+      setQuizWords(shuffleWords(nextPractice));
+      setQuizIndex(0);
+      setQuizInput('');
+      setShowPhoneticHint(false);
+      setQuizAnswered(false);
+      setQuizCorrect(false);
+      setDrillWords(shuffleWords(nextPractice));
+      setDrillIndex(0);
+      setDrillInput('');
+      setDrillAnswered(false);
+      setDrillCorrect(false);
 
       setTimeout(() => {
         setShowAIModal(false);
@@ -379,7 +460,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
       <div className="segmented">
         <button
           type="button"
-          onClick={() => setActiveTab('study')}
+          onClick={() => handleSelectTab('study')}
           className={`segmented-item tabular-nums ${
             activeTab === 'study' ? 'segmented-item-active' : ''
           }`}
@@ -390,7 +471,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
 
         <button
           type="button"
-          onClick={() => setActiveTab('quiz')}
+          onClick={() => handleSelectTab('quiz')}
           className={`segmented-item ${
             activeTab === 'quiz' ? 'segmented-item-active' : ''
           }`}
@@ -401,7 +482,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
 
         <button
           type="button"
-          onClick={() => setActiveTab('drill')}
+          onClick={() => handleSelectTab('drill')}
           className={`segmented-item ${
             activeTab === 'drill' ? 'segmented-item-active' : ''
           }`}
@@ -415,7 +496,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">
         <button
           type="button"
-          onClick={() => setSelectedCategory('all')}
+          onClick={() => handleSelectCategory('all')}
           className={`px-3 py-2 rounded-lg font-semibold whitespace-nowrap transition-colors min-h-[36px] tabular-nums border ${
             selectedCategory === 'all'
               ? 'bg-[var(--ink)] text-white border-[var(--ink)]'
@@ -433,7 +514,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
             <button
               key={cat.id}
               type="button"
-              onClick={() => setSelectedCategory(cat.id)}
+              onClick={() => handleSelectCategory(cat.id)}
               className={`px-3 py-2 rounded-lg font-semibold whitespace-nowrap transition-colors min-h-[36px] flex items-center gap-1.5 tabular-nums border ${
                 isActive
                   ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
@@ -451,7 +532,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
         {customWords.length > 0 && (
           <button
             type="button"
-            onClick={() => setSelectedCategory('custom_ai')}
+            onClick={() => handleSelectCategory('custom_ai')}
             className={`px-3 py-2 rounded-lg font-semibold whitespace-nowrap transition-colors min-h-[36px] flex items-center gap-1.5 tabular-nums border ${
               selectedCategory === 'custom_ai'
                 ? 'bg-[var(--brass)] text-white border-[var(--brass)]'
@@ -535,7 +616,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
         <section className="card p-5 sm:p-6 space-y-4 max-w-xl mx-auto">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-muted)] tabular-nums">
             <span>
-              Término {(quizIndex % practiceWords.length) + 1} de {practiceWords.length}
+              Término {(quizIndex % activeQuizWords.length) + 1} de {activeQuizWords.length}
             </span>
             <span className="px-2.5 py-0.5 rounded-md bg-[var(--brass-soft)] text-[var(--brass)] border border-[var(--brass-border)]">
               +10 XP
@@ -668,7 +749,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
         <section className="card p-5 sm:p-6 space-y-4 max-w-xl mx-auto">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-muted)] tabular-nums">
             <span>
-              Fijación {(drillIndex % practiceWords.length) + 1} de {practiceWords.length}
+              Fijación {(drillIndex % activeDrillWords.length) + 1} de {activeDrillWords.length}
             </span>
             <div className="flex items-center gap-2">
               <span>Racha:</span>
