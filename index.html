@@ -28,8 +28,8 @@
       />
     </noscript>
     <title>UK Street English — Inglés Real de Londres</title>
-    <script type="module" crossorigin src="./assets/index-nSi1z209.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CHNxeNFP.css">
+    <script type="module" crossorigin src="./assets/index-DU5NpRJV.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-3Bfxta0Y.css">
   </head>
   <body>
     <div id="root"></div>
@@ -47,7 +47,28 @@
           navigator.serviceWorker
             .register('./sw.js', { updateViaCache: 'none' })
             .then((reg) => {
+              const promptWaiting = () => {
+                if (reg.waiting) {
+                  reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                }
+              };
+              promptWaiting();
+              reg.addEventListener('updatefound', () => {
+                const installing = reg.installing;
+                if (!installing) return;
+                installing.addEventListener('statechange', () => {
+                  if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                    installing.postMessage({ type: 'SKIP_WAITING' });
+                  }
+                });
+              });
               reg.update();
+              document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible') {
+                  reg.update().catch(() => {});
+                  promptWaiting();
+                }
+              });
             })
             .catch(() => {});
         });
