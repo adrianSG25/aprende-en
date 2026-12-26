@@ -97,7 +97,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
       stats: localStorage.getItem('engdrill_user_stats_v1'),
       mistakes: localStorage.getItem('engdrill_mistake_vault_v1'),
       customEx: localStorage.getItem('engdrill_custom_exercises_v1'),
-      gameProgress: localStorage.getItem('uk_street_game_progress_v1')
+      gameProgress: localStorage.getItem('uk_street_game_progress_v1'),
+      dailyGames: localStorage.getItem('uk_street_daily_games_v1'),
+      writingEntries: localStorage.getItem('uk_street_writing_entries_v1'),
+      spellingVault: localStorage.getItem('uk_street_spelling_mistakes_v1'),
+      duolingo: localStorage.getItem('uk_street_duolingo_v1')
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -120,6 +124,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose }) =
         if (parsed.customEx) localStorage.setItem('engdrill_custom_exercises_v1', parsed.customEx);
         if (parsed.gameProgress) {
           localStorage.setItem('uk_street_game_progress_v1', parsed.gameProgress);
+        }
+        if (parsed.dailyGames) {
+          localStorage.setItem('uk_street_daily_games_v1', parsed.dailyGames);
+        }
+        if (parsed.writingEntries) {
+          localStorage.setItem('uk_street_writing_entries_v1', parsed.writingEntries);
+        }
+        if (parsed.spellingVault) {
+          localStorage.setItem('uk_street_spelling_mistakes_v1', parsed.spellingVault);
+        }
+        if (parsed.duolingo) {
+          localStorage.setItem('uk_street_duolingo_v1', parsed.duolingo);
         }
         window.location.reload();
       } catch {

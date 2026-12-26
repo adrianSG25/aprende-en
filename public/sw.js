@@ -1,8 +1,14 @@
-const CACHE_NAME = 'uk-street-v26';
+const CACHE_NAME = 'uk-street-v27';
 const NAV_TIMEOUT_MS = 3000;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

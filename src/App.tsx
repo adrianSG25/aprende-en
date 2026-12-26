@@ -1,7 +1,7 @@
 import React, { useState, useRef, lazy, Suspense } from 'react';
 import { Exercise, UserStats } from './types';
 import { GameProgress } from './types/streetGame';
-import { STREET_LEVELS } from './data/streetData';
+import { DailyGamesStore } from './types/dailyGames';
 import {
   loadUserStats,
   saveUserStats,
@@ -9,15 +9,21 @@ import {
   loadGameProgress,
   saveGameProgress
 } from './services/storageService';
+import {
+  ALL_MINI_GAME_IDS,
+  getLocalDateKey,
+  getTodayCompletedCount,
+  loadDailyGamesStore
+} from './services/dailyGamesStorage';
 import { BrandMark } from './components/BrandMark';
-import { StreetLevelMap } from './components/StreetLevelMap';
+import { DailyGamesHub } from './components/DailyGamesHub';
 import { runViewTransition } from './utils/viewTransition';
 import {
-  Map,
+  Gamepad2,
+  GraduationCap,
   Flame,
-  MessageSquare,
+  PenTool,
   FileText,
-  Award,
   Settings,
   Sparkles,
   Coins,
@@ -37,14 +43,14 @@ const MediaLearningZone = lazy(() =>
 const StreetDrillArena = lazy(() =>
   import('./components/StreetDrillArena').then((m) => ({ default: m.StreetDrillArena }))
 );
-const StreetWhatsAppSimulator = lazy(() =>
-  import('./components/StreetWhatsAppSimulator').then((m) => ({ default: m.StreetWhatsAppSimulator }))
+const WritingPracticeZone = lazy(() =>
+  import('./components/WritingPracticeZone').then((m) => ({ default: m.WritingPracticeZone }))
 );
 const ReadingZone = lazy(() =>
   import('./components/ReadingZone').then((m) => ({ default: m.ReadingZone }))
 );
-const StreetProfile = lazy(() =>
-  import('./components/StreetProfile').then((m) => ({ default: m.StreetProfile }))
+const DuolingoPathZone = lazy(() =>
+  import('./components/DuolingoPathZone').then((m) => ({ default: m.DuolingoPathZone }))
 );
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -61,12 +67,15 @@ const TabLoadingFallback: React.FC = () => (
   </div>
 );
 
-type ActiveTab = 'levels' | 'vocab' | 'media' | 'drills' | 'whatsapp' | 'reading' | 'profile';
+type ActiveTab = 'games' | 'duolingo' | 'vocab' | 'media' | 'drills' | 'writing' | 'reading';
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('levels');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('games');
   const [stats, setStats] = useState<UserStats>(() => loadUserStats());
   const [gameProgress, setGameProgress] = useState<GameProgress>(() => loadGameProgress());
+  const [dailyGamesStore, setDailyGamesStore] = useState<DailyGamesStore>(() =>
+    loadDailyGamesStore()
+  );
   const [showSettings, setShowSettings] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -107,7 +116,8 @@ export function App() {
     }, 'main-content');
   };
 
-  const totalBosses = STREET_LEVELS.length;
+  const todayCompleted = getTodayCompletedCount(dailyGamesStore, getLocalDateKey());
+  const totalDailyGames = ALL_MINI_GAME_IDS.length;
 
   const navItems: {
     id: ActiveTab;
@@ -117,11 +127,18 @@ export function App() {
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
     {
-      id: 'levels',
-      label: 'Niveles UK',
-      shortLabel: 'Niveles',
-      description: 'Ruta por barrios y retos de jefe',
-      icon: Map
+      id: 'games',
+      label: 'Juegos',
+      shortLabel: 'Juegos',
+      description: 'Retos diarios e infinitos B1–B2',
+      icon: Gamepad2
+    },
+    {
+      id: 'duolingo',
+      label: 'Modo Duolingo',
+      shortLabel: 'Duolingo',
+      description: 'Camino B1 a B2: hablar, oído y tarjetas',
+      icon: GraduationCap
     },
     {
       id: 'vocab',
@@ -138,11 +155,11 @@ export function App() {
       icon: Clapperboard
     },
     {
-      id: 'whatsapp',
-      label: 'WhatsApp UK',
-      shortLabel: 'WhatsApp',
-      description: 'Conversaciones reales por turnos',
-      icon: MessageSquare
+      id: 'writing',
+      label: 'Writing',
+      shortLabel: 'Writing',
+      description: 'Preguntas personales y ortografía',
+      icon: PenTool
     },
     {
       id: 'drills',
@@ -157,18 +174,11 @@ export function App() {
       shortLabel: 'Lecturas',
       description: 'Historias guiadas y analizador',
       icon: FileText
-    },
-    {
-      id: 'profile',
-      label: 'Pasaporte',
-      shortLabel: 'Perfil',
-      description: 'Rangos y progreso guardado',
-      icon: Award
     }
   ];
 
   // 4 rutas primarias en barra móvil + menú "Más" (máximo 5 controles inferiores)
-  const primaryMobileIds: ActiveTab[] = ['levels', 'vocab', 'media', 'drills'];
+  const primaryMobileIds: ActiveTab[] = ['games', 'duolingo', 'vocab', 'writing'];
   const primaryMobileItems = navItems.filter((item) => primaryMobileIds.includes(item.id));
   const overflowMobileItems = navItems.filter((item) => !primaryMobileIds.includes(item.id));
   const isOverflowActive = !primaryMobileIds.includes(activeTab);
@@ -213,9 +223,12 @@ export function App() {
               </span>
               <span className="h-3.5 w-px bg-[var(--border-strong)]" aria-hidden="true" />
               <span className="flex items-center gap-1.5 text-[var(--ink)]">
-                <Award className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
+                <Gamepad2 className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" aria-hidden="true" />
                 <span>
-                  {gameProgress.bossesDefeated.length}/{totalBosses} Jefes
+                  {todayCompleted}/{totalDailyGames} Hoy
+                  {dailyGamesStore.globalDailyStreak > 0
+                    ? ` · ${dailyGamesStore.globalDailyStreak}d`
+                    : ''}
                 </span>
               </span>
             </div>
@@ -288,11 +301,11 @@ export function App() {
         className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-6 py-5 sm:py-7 outline-none"
       >
         <Suspense fallback={<TabLoadingFallback />}>
-          {activeTab === 'levels' && (
-            <StreetLevelMap
+          {activeTab === 'games' && (
+            <DailyGamesHub
               progress={gameProgress}
               onUpdateProgress={handleUpdateGameProgress}
-              onOpenSettings={() => setShowSettings(true)}
+              onStoreChange={setDailyGamesStore}
             />
           )}
 
@@ -319,8 +332,16 @@ export function App() {
             />
           )}
 
-          {activeTab === 'whatsapp' && (
-            <StreetWhatsAppSimulator
+          {activeTab === 'writing' && (
+            <WritingPracticeZone
+              progress={gameProgress}
+              onUpdateProgress={handleUpdateGameProgress}
+              onOpenSettings={() => setShowSettings(true)}
+            />
+          )}
+
+          {activeTab === 'duolingo' && (
+            <DuolingoPathZone
               progress={gameProgress}
               onUpdateProgress={handleUpdateGameProgress}
             />
@@ -334,17 +355,10 @@ export function App() {
               onOpenSettings={() => setShowSettings(true)}
             />
           )}
-
-          {activeTab === 'profile' && (
-            <StreetProfile
-              progress={gameProgress}
-              onUpdateProgress={handleUpdateGameProgress}
-            />
-          )}
         </Suspense>
       </main>
 
-      {/* Popover de navegación adicional para móvil (WhatsApp, Lecturas, Pasaporte) */}
+      {/* Popover de navegación adicional para móvil (Series IA, Machaque, Lecturas) */}
       <div
         id="mobile-more-nav"
         ref={morePopoverRef}
@@ -360,7 +374,7 @@ export function App() {
             Más herramientas
           </span>
           <span className="text-xs font-semibold text-[var(--pine)] tabular-nums">
-            {gameProgress.quids} Quids · {gameProgress.bossesDefeated.length}/{totalBosses} Jefes
+            {gameProgress.quids} Quids · {todayCompleted}/{totalDailyGames} Hoy
           </span>
         </div>
         <div className="space-y-1">

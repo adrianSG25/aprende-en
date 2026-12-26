@@ -1718,3 +1718,101 @@ export function checkSpanishMeaningMatch(userInput: string, accepted: string[]):
     return userWords.some((uw) => accWords.includes(uw));
   });
 }
+
+// ==================== 4. WRITING PERSONAL CON FOCO EN ORTOGRAFÍA ====================
+
+export interface AIWritingSpellingResult {
+  scoreOutOf100: number;
+  estimatedLevel: string;
+  generalFeedbackEs: string;
+  correctedVersionEn: string;
+  naturalUpgradeEn: string;
+  spellingMistakes: {
+    wrong: string;
+    right: string;
+    ruleEs: string;
+  }[];
+  grammarCorrections: {
+    original: string;
+    correction: string;
+    explanationEs: string;
+  }[];
+}
+
+export async function evaluateWritingAndSpellingWithAI(
+  userText: string,
+  questionEn: string,
+  targetLevel: 'B1' | 'B2'
+): Promise<AIWritingSpellingResult> {
+  const config = getAIConfig();
+  const sys = `You are a supportive British English writing coach helping a Spanish speaker improve both natural expression and EXACT SPELLING.
+CRITICAL RULE:
+- Detect ALL real spelling mistakes in "spellingMistakes" (e.g. "nigth" -> "night", "cristmash" -> "Christmas", "writting" -> "writing", wrong double letters, silent letters like -ght, ie/ei swaps, missing letters, lowercase "i" -> "I"). Give a very short, memorable trick in Spanish in "ruleEs".
+- Put grammar, verb tense, preposition, word-order, and false-friend corrections in "grammarCorrections" with a clear Spanish explanation.
+- Do NOT invent mistakes when the text is correct.
+Return ONLY valid JSON matching this exact shape:
+{
+  "scoreOutOf100": 80,
+  "estimatedLevel": "B1+",
+  "generalFeedbackEs": "Resumen directo y motivador en español (2-3 frases).",
+  "correctedVersionEn": "The student's text with every spelling and grammar error fixed.",
+  "naturalUpgradeEn": "A more natural B2 version keeping the student's ideas.",
+  "spellingMistakes": [
+    { "wrong": "nigth", "right": "night", "ruleEs": "En -ight siempre va G-H-T." }
+  ],
+  "grammarCorrections": [
+    { "original": "I went to home", "correction": "I went home", "explanationEs": "Con home no se pone 'to'." }
+  ]
+}`;
+
+  const usr = `Target Level: ${targetLevel}
+Question asked to the student: "${questionEn}"
+Student's written answer:
+"""
+${userText}
+"""
+Check every single word for spelling errors and grammar errors.`;
+
+  const jsonStr = await callLLMJson(sys, usr, config);
+  const parsed = JSON.parse(jsonStr);
+
+  const spellingMistakes = (Array.isArray(parsed.spellingMistakes) ? parsed.spellingMistakes : [])
+    .filter(
+      (item: { wrong?: string; right?: string }) =>
+        typeof item?.wrong === 'string' &&
+        typeof item?.right === 'string' &&
+        item.wrong.trim().length > 0 &&
+        item.right.trim().length > 0 &&
+        item.wrong.trim() !== item.right.trim()
+    )
+    .map((item: { wrong: string; right: string; ruleEs?: string }) => ({
+      wrong: item.wrong.trim(),
+      right: item.right.trim(),
+      ruleEs: item.ruleEs?.trim() || 'Revisa el orden exacto de las letras.'
+    }));
+
+  const grammarCorrections = (Array.isArray(parsed.grammarCorrections) ? parsed.grammarCorrections : [])
+    .filter(
+      (item: { original?: string; correction?: string }) =>
+        typeof item?.original === 'string' &&
+        typeof item?.correction === 'string' &&
+        item.original.trim().length > 0 &&
+        item.correction.trim().length > 0 &&
+        item.original.trim() !== item.correction.trim()
+    )
+    .map((item: { original: string; correction: string; explanationEs?: string }) => ({
+      original: item.original.trim(),
+      correction: item.correction.trim(),
+      explanationEs: item.explanationEs?.trim() || 'Forma más natural en inglés.'
+    }));
+
+  return {
+    scoreOutOf100: typeof parsed.scoreOutOf100 === 'number' ? parsed.scoreOutOf100 : 78,
+    estimatedLevel: parsed.estimatedLevel || targetLevel,
+    generalFeedbackEs: parsed.generalFeedbackEs || 'Texto revisado correctamente.',
+    correctedVersionEn: parsed.correctedVersionEn || userText,
+    naturalUpgradeEn: parsed.naturalUpgradeEn || userText,
+    spellingMistakes,
+    grammarCorrections
+  };
+}

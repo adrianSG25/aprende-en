@@ -1,7 +1,7 @@
 {
   "name": "UK Street English",
   "short_name": "UK Street EN",
-  "description": "Entrena el inglés real de Londres: barrios, WhatsApp, vocabulario de calle y análisis con IA.",
+  "description": "Juegos diarios B1-B2, Modo Duolingo guiado, Writing con ortografía, Diccionario e IA.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#f5f6f4",
