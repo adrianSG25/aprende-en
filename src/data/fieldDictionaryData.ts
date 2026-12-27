@@ -1,3 +1,5 @@
+export type DictionaryLevel = 'A2' | 'B1' | 'B2';
+
 export interface DictionaryWord {
   id: string;
   es: string;
@@ -6,8 +8,13 @@ export interface DictionaryWord {
   pron: string;
   category: string;
   partOfSpeech: 'noun' | 'verb' | 'adjective' | 'connector' | 'expression';
+  level?: DictionaryLevel;
   exampleEn: string;
   exampleEs: string;
+}
+
+export function getDictionaryWordLevel(word: DictionaryWord): DictionaryLevel {
+  return word.level ?? 'B1';
 }
 
 export const DICTIONARY_CATEGORIES: {
@@ -61,7 +68,7 @@ export const DICTIONARY_CATEGORIES: {
   }
 ];
 
-export const DICTIONARY_WORDS: DictionaryWord[] = [
+const BASE_DICTIONARY_WORDS: DictionaryWord[] = [
   // ==================== TOP 50 PALABRAS MÁS USADAS ====================
   {
     id: 'w-top-1',
@@ -1811,6 +1818,100 @@ export const DICTIONARY_WORDS: DictionaryWord[] = [
     exampleEn: 'We ate fish and chips near the market.',
     exampleEs: 'Comimos fish and chips cerca del mercado.'
   }
+];
+
+const B1_EXISTING_IDS = new Set([
+  'w-top-18', 'w-top-19', 'w-top-20', 'w-top-21', 'w-top-25', 'w-top-33', 'w-top-44', 'w-top-45', 'w-top-47',
+  'w-verb-14', 'w-verb-18', 'w-verb-19', 'w-verb-20', 'w-verb-27', 'w-verb-29',
+  'w-core-1', 'w-core-2', 'w-core-3', 'w-core-4', 'w-core-6', 'w-core-7', 'w-core-8', 'w-core-9', 'w-core-10',
+  'w-core-11', 'w-core-12', 'w-core-13', 'w-core-14', 'w-core-15', 'w-core-16', 'w-core-17', 'w-core-18',
+  'w-core-20', 'w-core-22', 'w-core-23',
+  'w-conn-1', 'w-conn-3', 'w-conn-4', 'w-conn-5',
+  'w-uk-1', 'w-uk-3', 'w-uk-4', 'w-uk-5',
+  'w-past-9', 'w-past-15', 'w-past-22', 'w-past-23', 'w-past-32', 'w-past-36'
+]);
+
+const B2_EXISTING_IDS = new Set([
+  'w-conn-2', // however
+  'w-core-5', // purpose
+  'w-core-19', // doubt
+  'w-core-21', // confidence
+  'w-core-24' // mindset
+]);
+
+// 50 términos B2 de alto valor para ampliar el bloque avanzado
+const B2_EXPANSION_WORDS: DictionaryWord[] = [
+  // ---- Conectores B2 (12) ----
+  { id: 'w-b2-1', es: 'por lo tanto', en: 'therefore', acceptedAnswers: ['therefore'], pron: 'dér-for', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'It rained all morning; therefore, we stayed inside.', exampleEs: 'Llovió toda la mañana; por lo tanto, nos quedamos dentro.' },
+  { id: 'w-b2-2', es: 'además (formal)', en: 'moreover', acceptedAnswers: ['moreover'], pron: 'mo-róu-ver', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'The flat is cheap; moreover, it is close to the tube.', exampleEs: 'El piso es barato; además, está cerca del metro.' },
+  { id: 'w-b2-3', es: 'es más / además', en: 'furthermore', acceptedAnswers: ['furthermore'], pron: 'fér-der-mor', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'He arrived late; furthermore, he forgot the files.', exampleEs: 'Llegó tarde; es más, se olvidó los archivos.' },
+  { id: 'w-b2-4', es: 'mientras que (contraste)', en: 'whereas', acceptedAnswers: ['whereas'], pron: 'uer-ás', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'I prefer tea, whereas my sister loves coffee.', exampleEs: 'Yo prefiero el té, mientras que a mi hermana le encanta el café.' },
+  { id: 'w-b2-5', es: 'no obstante / sin embargo', en: 'nevertheless', acceptedAnswers: ['nevertheless'], pron: 'ne-ver-de-lés', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'The exam was tough; nevertheless, she passed easily.', exampleEs: 'El examen fue duro; no obstante, aprobó fácilmente.' },
+  { id: 'w-b2-6', es: 'a pesar de (+ sust./-ing)', en: 'despite', acceptedAnswers: ['despite'], pron: 'dis-páit', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'Despite the delay, everyone stayed calm.', exampleEs: 'A pesar del retraso, todo el mundo mantuvo la calma.' },
+  { id: 'w-b2-7', es: 'a menos que', en: 'unless', acceptedAnswers: ['unless'], pron: 'an-lés', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'We will miss the train unless we leave now.', exampleEs: 'Perderemos el tren a menos que salgamos ya.' },
+  { id: 'w-b2-8', es: 'mientras tanto', en: 'meanwhile', acceptedAnswers: ['meanwhile'], pron: 'mín-uail', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'You set the table; meanwhile, I will make the sauce.', exampleEs: 'Pon la mesa; mientras tanto, haré la salsa.' },
+  { id: 'w-b2-9', es: 'de lo contrario / si no', en: 'otherwise', acceptedAnswers: ['otherwise'], pron: 'á-der-uais', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'Take a coat; otherwise, you will freeze tonight.', exampleEs: 'Lleva abrigo; si no, te quedarás helado esta noche.' },
+  { id: 'w-b2-10', es: 'de ahí / por consiguiente', en: 'hence', acceptedAnswers: ['hence'], pron: 'jéns', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'Traffic doubled, hence the longer commute.', exampleEs: 'El tráfico se duplicó, de ahí el trayecto más largo.' },
+  { id: 'w-b2-11', es: 'a pesar de (con of)', en: 'in spite of', acceptedAnswers: ['in spite of'], pron: 'in spáit ov', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'In spite of the cold, we walked along the river.', exampleEs: 'A pesar del frío, paseamos junto al río.' },
+  { id: 'w-b2-12', es: 'siempre y cuando', en: 'provided that', acceptedAnswers: ['provided that', 'providing that'], pron: 'pro-vái-ded dat', category: 'connectors', partOfSpeech: 'connector', level: 'B2', exampleEn: 'You can borrow the car provided that you refuel it.', exampleEs: 'Puedes coger el coche siempre y cuando le eches gasolina.' },
+
+  // ---- Verbos B2 (14) ----
+  { id: 'w-b2-13', es: 'lograr / alcanzar', en: 'achieve', acceptedAnswers: ['achieve'], pron: 'a-chív', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'You can achieve B2 with steady daily practice.', exampleEs: 'Puedes lograr el B2 con práctica diaria constante.' },
+  { id: 'w-b2-14', es: 'permitirse (dinero/tiempo)', en: 'afford', acceptedAnswers: ['afford'], pron: 'a-fórd', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'I cannot afford to rent a flat on my own yet.', exampleEs: 'Todavía no puedo permitirme alquilar un piso solo.' },
+  { id: 'w-b2-15', es: 'evitar', en: 'avoid', acceptedAnswers: ['avoid'], pron: 'a-vóid', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'I try to avoid driving in central London.', exampleEs: 'Intento evitar conducir por el centro de Londres.' },
+  { id: 'w-b2-16', es: 'lograr / apañárselas', en: 'manage', acceptedAnswers: ['manage'], pron: 'má-nich', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'We managed to catch the last train home.', exampleEs: 'Conseguimos coger el último tren a casa.' },
+  { id: 'w-b2-17', es: 'convencer / persuadir', en: 'persuade', acceptedAnswers: ['persuade'], pron: 'per-suéid', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'She persuaded me to apply for the role.', exampleEs: 'Me convenció para solicitar el puesto.' },
+  { id: 'w-b2-18', es: 'requerir / exigir', en: 'require', acceptedAnswers: ['require'], pron: 'ri-kuái-er', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'This job requires strong writing skills.', exampleEs: 'Este trabajo requiere buena habilidad escrita.' },
+  { id: 'w-b2-19', es: 'costar trabajo / luchar', en: 'struggle', acceptedAnswers: ['struggle'], pron: 'strá-gol', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'Many learners struggle with silent letters.', exampleEs: 'A muchos estudiantes les cuestan las letras mudas.' },
+  { id: 'w-b2-20', es: 'impedir / prevenir', en: 'prevent', acceptedAnswers: ['prevent'], pron: 'pri-vént', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'Good habits prevent last-minute stress.', exampleEs: 'Los buenos hábitos evitan el estrés de última hora.' },
+  { id: 'w-b2-21', es: 'superar (un obstáculo)', en: 'overcome', acceptedAnswers: ['overcome'], pron: 'ou-ver-kám', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'He overcame his fear of speaking in public.', exampleEs: 'Superó su miedo a hablar en público.' },
+  { id: 'w-b2-22', es: 'suponer / dar por hecho', en: 'assume', acceptedAnswers: ['assume'], pron: 'a-siúm', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'Do not assume everyone knows the rules.', exampleEs: 'No des por hecho que todos saben las normas.' },
+  { id: 'w-b2-23', es: 'afirmar / reclamar', en: 'claim', acceptedAnswers: ['claim'], pron: 'kléim', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'They claimed the parcel had been delivered.', exampleEs: 'Afirmaron que el paquete había sido entregado.' },
+  { id: 'w-b2-24', es: 'negar', en: 'deny', acceptedAnswers: ['deny'], pron: 'di-nái', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'He denied breaking the office printer.', exampleEs: 'Negó haber roto la impresora de la oficina.' },
+  { id: 'w-b2-25', es: 'posponer / aplazar', en: 'postpone', acceptedAnswers: ['postpone'], pron: 'post-póun', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'We had to postpone the meeting until Monday.', exampleEs: 'Tuvimos que posponer la reunión hasta el lunes.' },
+  { id: 'w-b2-26', es: 'animar / fomentar', en: 'encourage', acceptedAnswers: ['encourage'], pron: 'in-ká-rich', category: 'verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'My manager encourages honest feedback.', exampleEs: 'Mi jefe fomenta los comentarios sinceros.' },
+
+  // ---- Conceptos y adjetivos B2 (14) ----
+  { id: 'w-b2-27', es: 'resultado / desenlace', en: 'outcome', acceptedAnswers: ['outcome'], pron: 'áut-kam', category: 'core_concepts', partOfSpeech: 'noun', level: 'B2', exampleEn: 'We are still waiting for the outcome of the interview.', exampleEs: 'Seguimos esperando el resultado de la entrevista.' },
+  { id: 'w-b2-28', es: 'inconveniente / pega', en: 'drawback', acceptedAnswers: ['drawback'], pron: 'dró-bak', category: 'core_concepts', partOfSpeech: 'noun', level: 'B2', exampleEn: 'The only drawback is the long morning commute.', exampleEs: 'El único inconveniente es el largo trayecto de la mañana.' },
+  { id: 'w-b2-29', es: 'enfoque / manera de abordar', en: 'approach', acceptedAnswers: ['approach'], pron: 'a-próuch', category: 'core_concepts', partOfSpeech: 'noun', level: 'B2', exampleEn: 'We need a simpler approach to learning verbs.', exampleEs: 'Necesitamos un enfoque más sencillo para aprender verbos.' },
+  { id: 'w-b2-30', es: 'escasez / falta', en: 'shortage', acceptedAnswers: ['shortage'], pron: 'shór-tich', category: 'core_concepts', partOfSpeech: 'noun', level: 'B2', exampleEn: 'There is a shortage of affordable housing here.', exampleEs: 'Hay escasez de vivienda asequible aquí.' },
+  { id: 'w-b2-31', es: 'fecha límite / plazo', en: 'deadline', acceptedAnswers: ['deadline'], pron: 'déd-lain', category: 'core_concepts', partOfSpeech: 'noun', level: 'B2', exampleEn: 'The deadline for the report is Friday at five.', exampleEs: 'La fecha límite del informe es el viernes a las cinco.' },
+  { id: 'w-b2-32', es: 'fiable / de confianza', en: 'reliable', acceptedAnswers: ['reliable'], pron: 'ri-lái-a-bol', category: 'core_concepts', partOfSpeech: 'adjective', level: 'B2', exampleEn: 'That old hatchback is remarkably reliable.', exampleEs: 'Ese coche viejo es sorprendentemente fiable.' },
+  { id: 'w-b2-33', es: 'testarudo / cabezota', en: 'stubborn', acceptedAnswers: ['stubborn'], pron: 'stá-bern', category: 'core_concepts', partOfSpeech: 'adjective', level: 'B2', exampleEn: 'He is too stubborn to ask for directions.', exampleEs: 'Es demasiado cabezota para pedir indicaciones.' },
+  { id: 'w-b2-34', es: 'agotado / rendido', en: 'exhausted', acceptedAnswers: ['exhausted'], pron: 'ig-sós-tid', category: 'core_concepts', partOfSpeech: 'adjective', level: 'B2', exampleEn: 'I was exhausted after working a double shift.', exampleEs: 'Estaba agotado tras hacer un doble turno.' },
+  { id: 'w-b2-35', es: 'sensato / prudente', en: 'sensible', acceptedAnswers: ['sensible'], pron: 'sén-si-bol', category: 'core_concepts', partOfSpeech: 'adjective', level: 'B2', exampleEn: 'Saving a little each month is a sensible move.', exampleEs: 'Ahorrar un poco cada mes es una decisión sensata.' },
+  { id: 'w-b2-36', es: 'sensible / susceptible', en: 'sensitive', acceptedAnswers: ['sensitive'], pron: 'sén-si-tiv', category: 'core_concepts', partOfSpeech: 'adjective', level: 'B2', exampleEn: 'Be careful; he is quite sensitive to criticism.', exampleEs: 'Ten cuidado; es bastante sensible a las críticas.' },
+  { id: 'w-b2-37', es: 'en realidad / de hecho', en: 'actually', acceptedAnswers: ['actually'], pron: 'ák-chu-a-li', category: 'core_concepts', partOfSpeech: 'connector', level: 'B2', exampleEn: 'I thought it was far, but it is actually close.', exampleEs: 'Pensaba que estaba lejos, pero en realidad está cerca.' },
+  { id: 'w-b2-38', es: 'al final / con el tiempo', en: 'eventually', acceptedAnswers: ['eventually'], pron: 'i-vén-chu-a-li', category: 'core_concepts', partOfSpeech: 'connector', level: 'B2', exampleEn: 'We waited an hour and eventually got a seat.', exampleEs: 'Esperamos una hora y al final conseguimos sitio.' },
+  { id: 'w-b2-39', es: 'minucioso / completo', en: 'thorough', acceptedAnswers: ['thorough'], pron: 'zá-ra', category: 'core_concepts', partOfSpeech: 'adjective', level: 'B2', exampleEn: 'The mechanic did a thorough check before the trip.', exampleEs: 'El mecánico hizo una revisión minuciosa antes del viaje.' },
+  { id: 'w-b2-40', es: 'consciente (de)', en: 'aware', acceptedAnswers: ['aware'], pron: 'a-uér', category: 'core_concepts', partOfSpeech: 'adjective', level: 'B2', exampleEn: 'Are you aware of the changes to the timetable?', exampleEs: '¿Eres consciente de los cambios en el horario?' },
+
+  // ---- Vida en UK B2 (6) ----
+  { id: 'w-b2-41', es: 'trayecto al trabajo', en: 'commute', acceptedAnswers: ['commute'], pron: 'ko-miút', category: 'uk_life', partOfSpeech: 'noun', level: 'B2', exampleEn: 'My daily commute takes forty minutes by train.', exampleEs: 'Mi trayecto diario al trabajo dura cuarenta minutos en tren.' },
+  { id: 'w-b2-42', es: 'hipoteca', en: 'mortgage', acceptedAnswers: ['mortgage'], pron: 'mór-guich', category: 'uk_life', partOfSpeech: 'noun', level: 'B2', exampleEn: 'They saved for years to get a mortgage.', exampleEs: 'Ahorraron durante años para conseguir una hipoteca.' },
+  { id: 'w-b2-43', es: 'descubierto bancario', en: 'overdraft', acceptedAnswers: ['overdraft'], pron: 'óu-ver-draft', category: 'uk_life', partOfSpeech: 'noun', level: 'B2', exampleEn: 'Try not to go into your overdraft every month.', exampleEs: 'Intenta no entrar en descubierto bancario cada mes.' },
+  { id: 'w-b2-44', es: 'contrato de alquiler', en: 'tenancy', acceptedAnswers: ['tenancy'], pron: 'té-nan-si', category: 'uk_life', partOfSpeech: 'noun', level: 'B2', exampleEn: 'Our twelve-month tenancy ends in September.', exampleEs: 'Nuestro contrato de alquiler de doce meses acaba en septiembre.' },
+  { id: 'w-b2-45', es: 'despido por recorte', en: 'redundancy', acceptedAnswers: ['redundancy'], pron: 'ri-dán-dan-si', category: 'uk_life', partOfSpeech: 'noun', level: 'B2', exampleEn: 'He received redundancy pay after the closure.', exampleEs: 'Recibió una indemnización por despido tras el cierre.' },
+  { id: 'w-b2-46', es: 'ticket / recibo', en: 'receipt', acceptedAnswers: ['receipt'], pron: 'ri-sít', category: 'uk_life', partOfSpeech: 'noun', level: 'B2', exampleEn: 'Keep the receipt in case you want a refund.', exampleEs: 'Guarda el recibo por si quieres un reembolso.' },
+
+  // ---- Verbos en pasado B2 (4) ----
+  { id: 'w-b2-47', es: 'cogió / pilló (pasado de catch)', en: 'caught', acceptedAnswers: ['caught'], pron: 'kót', category: 'past_verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'I caught the early bus just in time.', exampleEs: 'Cogí el autobús temprano justo a tiempo.' },
+  { id: 'w-b2-48', es: 'enseñó (pasado de teach)', en: 'taught', acceptedAnswers: ['taught'], pron: 'tót', category: 'past_verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'That job taught me how to stay calm under pressure.', exampleEs: 'Ese trabajo me enseñó a mantener la calma bajo presión.' },
+  { id: 'w-b2-49', es: 'surgió (pasado de arise)', en: 'arose', acceptedAnswers: ['arose'], pron: 'a-róus', category: 'past_verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'A new problem arose during the final test.', exampleEs: 'Surgió un nuevo problema durante la prueba final.' },
+  { id: 'w-b2-50', es: 'gestionó / trató (pasado de deal)', en: 'dealt', acceptedAnswers: ['dealt'], pron: 'délt', category: 'past_verbs', partOfSpeech: 'verb', level: 'B2', exampleEn: 'She dealt with the angry customer very well.', exampleEs: 'Gestionó muy bien al cliente enfadado.' }
+];
+
+export const DICTIONARY_WORDS: DictionaryWord[] = [
+  ...BASE_DICTIONARY_WORDS.map((word) => ({
+    ...word,
+    level: (B2_EXISTING_IDS.has(word.id)
+      ? 'B2'
+      : B1_EXISTING_IDS.has(word.id)
+        ? 'B1'
+        : 'A2') as DictionaryLevel
+  })),
+  ...B2_EXPANSION_WORDS
 ];
 
 // ==================== ALMACENAMIENTO DE PALABRAS CREADAS POR IA ====================

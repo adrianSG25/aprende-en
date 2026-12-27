@@ -1,8 +1,10 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
+  DictionaryLevel,
   DictionaryWord,
   DICTIONARY_CATEGORIES,
   DICTIONARY_WORDS,
+  getDictionaryWordLevel,
   loadCustomDictionaryWords,
   appendCustomDictionaryWords
 } from '../data/fieldDictionaryData';
@@ -64,18 +66,32 @@ function getPartOfSpeechLabel(item: DictionaryWord): string {
   return 'Conector';
 }
 
+function getLevelBadgeClasses(level: DictionaryLevel): string {
+  switch (level) {
+    case 'A2':
+      return 'bg-[var(--surface-2)] border-[var(--border-strong)] text-[var(--ink-muted)]';
+    case 'B1':
+      return 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent)]';
+    case 'B2':
+      return 'bg-[var(--pine-soft)] border-[var(--pine-border)] text-[var(--pine)]';
+  }
+}
+
 function filterPracticeWords(
   words: DictionaryWord[],
   category: string,
+  level: 'all' | DictionaryLevel,
   customWords: DictionaryWord[]
 ): DictionaryWord[] {
-  if (category === 'all') return words;
-  return words.filter(
-    (w) =>
+  return words.filter((w) => {
+    const matchesLevel = level === 'all' || getDictionaryWordLevel(w) === level;
+    const matchesCat =
+      category === 'all' ||
       w.category === category ||
       (category === 'custom_ai' &&
-        (w.category === 'custom_ai' || customWords.some((c) => c.id === w.id)))
-  );
+        (w.category === 'custom_ai' || customWords.some((c) => c.id === w.id)));
+    return matchesLevel && matchesCat;
+  });
 }
 
 function shuffleWords(words: DictionaryWord[], avoidFirstId?: string): DictionaryWord[] {
@@ -124,6 +140,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
   onUpdateProgress
 }) => {
   const [activeTab, setActiveTab] = useState<'study' | 'quiz' | 'drill'>('study');
+  const [selectedLevel, setSelectedLevel] = useState<'all' | DictionaryLevel>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [customWords, setCustomWords] = useState<DictionaryWord[]>(() =>
@@ -161,26 +178,34 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
     return [...customWords, ...DICTIONARY_WORDS];
   }, [customWords]);
 
+  const levelWords = useMemo(() => {
+    if (selectedLevel === 'all') return allWords;
+    return allWords.filter((w) => getDictionaryWordLevel(w) === selectedLevel);
+  }, [allWords, selectedLevel]);
+
+  const levelCounts = useMemo(() => {
+    const counts: Record<DictionaryLevel, number> = { A2: 0, B1: 0, B2: 0 };
+    for (const w of allWords) {
+      counts[getDictionaryWordLevel(w)] += 1;
+    }
+    return counts;
+  }, [allWords]);
+
   const filteredWords = useMemo(() => {
-    return allWords.filter((w) => {
-      const matchesCat =
-        selectedCategory === 'all' ||
-        w.category === selectedCategory ||
-        (selectedCategory === 'custom_ai' &&
-          (w.category === 'custom_ai' || customWords.some((c) => c.id === w.id)));
-      const q = searchQuery.toLowerCase().trim();
-      const matchesSearch =
-        !q ||
+    const base = filterPracticeWords(allWords, selectedCategory, selectedLevel, customWords);
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return base;
+    return base.filter(
+      (w) =>
         w.es.toLowerCase().includes(q) ||
         w.en.toLowerCase().includes(q) ||
-        w.pron.toLowerCase().includes(q);
-      return matchesCat && matchesSearch;
-    });
-  }, [allWords, selectedCategory, searchQuery, customWords]);
+        w.pron.toLowerCase().includes(q)
+    );
+  }, [allWords, selectedCategory, selectedLevel, searchQuery, customWords]);
 
   const practiceWords = useMemo(
-    () => filterPracticeWords(allWords, selectedCategory, customWords),
-    [allWords, selectedCategory, customWords]
+    () => filterPracticeWords(allWords, selectedCategory, selectedLevel, customWords),
+    [allWords, selectedCategory, selectedLevel, customWords]
   );
 
   const activeQuizWords = quizWords.length > 0 ? quizWords : practiceWords;
@@ -210,8 +235,34 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
     }
   };
 
+  const handleSelectLevel = (level: 'all' | DictionaryLevel) => {
+    const wordsInLevel =
+      level === 'all'
+        ? allWords
+        : allWords.filter((w) => getDictionaryWordLevel(w) === level);
+    const categoryStillValid =
+      selectedCategory === 'all' ||
+      filterPracticeWords(wordsInLevel, selectedCategory, level, customWords).length > 0;
+    const nextCategory = categoryStillValid ? selectedCategory : 'all';
+    const nextPractice = filterPracticeWords(allWords, nextCategory, level, customWords);
+
+    setSelectedLevel(level);
+    if (nextCategory !== selectedCategory) setSelectedCategory(nextCategory);
+    setQuizWords(shuffleWords(nextPractice));
+    setQuizIndex(0);
+    setQuizInput('');
+    setShowPhoneticHint(false);
+    setQuizAnswered(false);
+    setQuizCorrect(false);
+    setDrillWords(shuffleWords(nextPractice));
+    setDrillIndex(0);
+    setDrillInput('');
+    setDrillAnswered(false);
+    setDrillCorrect(false);
+  };
+
   const handleSelectCategory = (category: string) => {
-    const nextPractice = filterPracticeWords(allWords, category, customWords);
+    const nextPractice = filterPracticeWords(allWords, category, selectedLevel, customWords);
     setSelectedCategory(category);
     setQuizWords(shuffleWords(nextPractice));
     setQuizIndex(0);
@@ -374,6 +425,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
         throw new Error('La IA no devolvió palabras válidas. Concreta un poco más el tema.');
       }
 
+      const targetLevel: DictionaryLevel = selectedLevel === 'all' ? 'B1' : selectedLevel;
       const formattedWords: DictionaryWord[] = generated.map((item, idx) => ({
         id: `ai-word-${Date.now()}-${idx}`,
         es: item.es,
@@ -382,6 +434,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
         pron: item.pron,
         category: aiTopic.toLowerCase().includes('pasado') ? 'past_verbs' : 'custom_ai',
         partOfSpeech: item.partOfSpeech,
+        level: targetLevel,
         exampleEn: item.exampleEn,
         exampleEs: item.exampleEs
       }));
@@ -399,7 +452,7 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
 
       const nextCategory = aiTopic.toLowerCase().includes('pasado') ? 'past_verbs' : 'custom_ai';
       const nextAllWords = [...updated, ...DICTIONARY_WORDS];
-      const nextPractice = filterPracticeWords(nextAllWords, nextCategory, updated);
+      const nextPractice = filterPracticeWords(nextAllWords, nextCategory, selectedLevel, updated);
       setSelectedCategory(nextCategory);
       setQuizWords(shuffleWords(nextPractice));
       setQuizIndex(0);
@@ -492,6 +545,29 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
         </button>
       </div>
 
+      {/* Filtros por nivel CEFR (A2 / B1 / B2) */}
+      <div className="segmented" aria-label="Filtrar vocabulario por nivel">
+        {(
+          [
+            { id: 'all', label: `Todos (${allWords.length})` },
+            { id: 'A2', label: `A2 · Básico (${levelCounts.A2})` },
+            { id: 'B1', label: `B1 · Intermedio (${levelCounts.B1})` },
+            { id: 'B2', label: `B2 · Avanzado (${levelCounts.B2})` }
+          ] as { id: 'all' | DictionaryLevel; label: string }[]
+        ).map((lvl) => (
+          <button
+            key={lvl.id}
+            type="button"
+            onClick={() => handleSelectLevel(lvl.id)}
+            className={`segmented-item text-xs tabular-nums ${
+              selectedLevel === lvl.id ? 'segmented-item-active' : ''
+            }`}
+          >
+            {lvl.label}
+          </button>
+        ))}
+      </div>
+
       {/* Filtros por categoría */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">
         <button
@@ -503,11 +579,12 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
               : 'bg-[var(--surface)] text-[var(--ink-muted)] border-[var(--border)] hover:text-[var(--ink)]'
           }`}
         >
-          Todas ({allWords.length})
+          Todas ({levelWords.length})
         </button>
 
         {DICTIONARY_CATEGORIES.map((cat) => {
-          const count = allWords.filter((w) => w.category === cat.id).length;
+          const count = levelWords.filter((w) => w.category === cat.id).length;
+          if (selectedLevel !== 'all' && count === 0) return null;
           const isActive = selectedCategory === cat.id;
           const CatIcon = getCategoryIcon(cat.id);
           return (
@@ -529,20 +606,26 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
           );
         })}
 
-        {customWords.length > 0 && (
-          <button
-            type="button"
-            onClick={() => handleSelectCategory('custom_ai')}
-            className={`px-3 py-2 rounded-lg font-semibold whitespace-nowrap transition-colors min-h-[36px] flex items-center gap-1.5 tabular-nums border ${
-              selectedCategory === 'custom_ai'
-                ? 'bg-[var(--brass)] text-white border-[var(--brass)]'
-                : 'bg-[var(--brass-soft)] text-[var(--brass)] border-[var(--brass-border)]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Creadas con IA ({customWords.length})</span>
-          </button>
-        )}
+        {(() => {
+          const customCount = levelWords.filter(
+            (w) => w.category === 'custom_ai' || customWords.some((c) => c.id === w.id)
+          ).length;
+          if (customCount === 0) return null;
+          return (
+            <button
+              type="button"
+              onClick={() => handleSelectCategory('custom_ai')}
+              className={`px-3 py-2 rounded-lg font-semibold whitespace-nowrap transition-colors min-h-[36px] flex items-center gap-1.5 tabular-nums border ${
+                selectedCategory === 'custom_ai'
+                  ? 'bg-[var(--brass)] text-white border-[var(--brass)]'
+                  : 'bg-[var(--brass-soft)] text-[var(--brass)] border-[var(--brass-border)]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Creadas con IA ({customCount})</span>
+            </button>
+          );
+        })()}
       </div>
 
       {/* PESTAÑA 1: LISTADO DEL DICCIONARIO */}
@@ -575,9 +658,18 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <span className="text-xs font-medium text-[var(--ink-subtle)] block">
-                      {getPartOfSpeechLabel(item)}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${getLevelBadgeClasses(
+                          getDictionaryWordLevel(item)
+                        )}`}
+                      >
+                        {getDictionaryWordLevel(item)}
+                      </span>
+                      <span className="text-xs font-medium text-[var(--ink-subtle)]">
+                        {getPartOfSpeechLabel(item)}
+                      </span>
+                    </div>
                     <h3 className="font-display text-base sm:text-lg font-bold text-[var(--ink)] capitalize mt-0.5">
                       {item.es}
                     </h3>
@@ -612,12 +704,36 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
       )}
 
       {/* PESTAÑA 2: EVALUACIÓN ACTIVA */}
+      {activeTab === 'quiz' && !currentQuizWord && (
+        <div className="card p-8 text-center space-y-3 max-w-xl mx-auto">
+          <p className="text-sm text-[var(--ink-muted)]">
+            No hay términos en esta combinación de nivel y categoría.
+          </p>
+          <button
+            type="button"
+            onClick={() => handleSelectCategory('all')}
+            className="btn btn-primary btn-sm"
+          >
+            Ver todas las categorías del nivel
+          </button>
+        </div>
+      )}
+
       {activeTab === 'quiz' && currentQuizWord && (
         <section className="card p-5 sm:p-6 space-y-4 max-w-xl mx-auto">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-muted)] tabular-nums">
-            <span>
-              Término {(quizIndex % activeQuizWords.length) + 1} de {activeQuizWords.length}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${getLevelBadgeClasses(
+                  getDictionaryWordLevel(currentQuizWord)
+                )}`}
+              >
+                {getDictionaryWordLevel(currentQuizWord)}
+              </span>
+              <span>
+                Término {(quizIndex % activeQuizWords.length) + 1} de {activeQuizWords.length}
+              </span>
+            </div>
             <span className="px-2.5 py-0.5 rounded-md bg-[var(--brass-soft)] text-[var(--brass)] border border-[var(--brass-border)]">
               +10 XP
             </span>
@@ -745,12 +861,36 @@ export const FieldDictionaryZone: React.FC<FieldDictionaryZoneProps> = ({
       )}
 
       {/* PESTAÑA 3: REPETICIÓN MUSCULAR 3X */}
+      {activeTab === 'drill' && !currentDrillWord && (
+        <div className="card p-8 text-center space-y-3 max-w-xl mx-auto">
+          <p className="text-sm text-[var(--ink-muted)]">
+            No hay términos en esta combinación de nivel y categoría.
+          </p>
+          <button
+            type="button"
+            onClick={() => handleSelectCategory('all')}
+            className="btn btn-primary btn-sm"
+          >
+            Ver todas las categorías del nivel
+          </button>
+        </div>
+      )}
+
       {activeTab === 'drill' && currentDrillWord && (
         <section className="card p-5 sm:p-6 space-y-4 max-w-xl mx-auto">
           <div className="flex items-center justify-between text-xs font-semibold text-[var(--ink-muted)] tabular-nums">
-            <span>
-              Fijación {(drillIndex % activeDrillWords.length) + 1} de {activeDrillWords.length}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${getLevelBadgeClasses(
+                  getDictionaryWordLevel(currentDrillWord)
+                )}`}
+              >
+                {getDictionaryWordLevel(currentDrillWord)}
+              </span>
+              <span>
+                Fijación {(drillIndex % activeDrillWords.length) + 1} de {activeDrillWords.length}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
               <span>Racha:</span>
               <div className="flex gap-1.5">
