@@ -866,12 +866,15 @@ export const WritingPracticeZone: React.FC<WritingPracticeZoneProps> = ({
 
             {/* Error IA / sin API key */}
             {aiError && (
-              <div className="p-3.5 rounded-xl bg-[var(--brass-soft)] border border-[var(--brass-border)] text-xs text-[var(--brass)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-[var(--brass-soft)] border border-[var(--brass-border)] text-xs text-[var(--brass)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                   <span>{aiError}</span>
                 </div>
-                {needsApiKey && (
+                {needsApiKey ? (
                   <button
                     type="button"
                     onClick={onOpenSettings}
@@ -880,6 +883,26 @@ export const WritingPracticeZone: React.FC<WritingPracticeZoneProps> = ({
                     <Settings className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Abrir Ajustes IA</span>
                   </button>
+                ) : (
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleCheckWithAI}
+                      disabled={aiLoading}
+                      className="btn btn-dark btn-sm"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <span>Reintentar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Cambiar modelo</span>
+                    </button>
+                  </div>
                 )}
               </div>
             )}

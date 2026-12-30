@@ -88,6 +88,15 @@ function resolveProviderAndEndpoint(config: AIConfig): {
   };
 }
 
+// Error específico para diferenciar timeouts de otros fallos y activar failover automático
+class LLMTimeoutError extends Error {
+  readonly isTimeout = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'LLMTimeoutError';
+  }
+}
+
 // Fetch con límite de tiempo para evitar peticiones colgadas en redes móviles
 async function fetchWithTimeout(
   url: string,
@@ -100,7 +109,7 @@ async function fetchWithTimeout(
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (err: unknown) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(
+      throw new LLMTimeoutError(
         `La IA tardó más de ${Math.round(timeoutMs / 1000)}s en responder. Reinténtalo o elige un modelo más rápido en Ajustes IA.`
       );
     }
@@ -116,9 +125,16 @@ export async function fetchAvailableModelsForKey(config: AIConfig): Promise<stri
   if (!resolved.apiKey) return [];
 
   if (resolved.provider === 'gemini') {
+    const fastGeminiFallbacks = [
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-4-hydrogen'
+    ];
     try {
       const res = await fetchWithTimeout(`${resolved.baseUrl}/models?key=${resolved.apiKey}`, {}, 8000);
-      if (!res.ok) return ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash-lite'];
+      if (!res.ok) return fastGeminiFallbacks;
       const data = await res.json();
       const rawModels: any[] = data.models || [];
       const filtered = rawModels.filter((m) => {
@@ -151,14 +167,14 @@ export async function fetchAvailableModelsForKey(config: AIConfig): Promise<stri
       const models: string[] = filtered.map((m) => (m.name || '').replace('models/', ''));
 
       const preferredOrder = [
+        'gemini-2.5-flash-lite',
+        'gemini-2.5-flash',
         'gemini-3.8-flash',
         'gemini-3.5-flash-lite',
         'gemini-4-hydrogen',
+        'gemini-3.6-flash',
         'gemini-4-argon',
         'gemini-4-neon',
-        'gemini-3.6-flash',
-        'gemini-2.5-flash',
-        'gemini-2.5-flash-lite',
         'gemini-4-carbon'
       ];
 
@@ -171,10 +187,9 @@ export async function fetchAvailableModelsForKey(config: AIConfig): Promise<stri
         return a.localeCompare(b);
       });
 
-      const fallbacks = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash-lite'];
-      return models.length > 0 ? models : fallbacks;
+      return models.length > 0 ? models : fastGeminiFallbacks;
     } catch {
-      return ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash-lite'];
+      return fastGeminiFallbacks;
     }
   }
 
@@ -300,7 +315,8 @@ async function callLLMJsonDetailed(
   const resolved = resolveProviderAndEndpoint(config);
   const temperature = options?.temperature ?? 0.4;
   const wantSearch = Boolean(options?.useGoogleSearch);
-  const timeoutMs = options?.timeoutMs ?? (wantSearch ? 32000 : 22000);
+  const timeoutMs = options?.timeoutMs ?? (wantSearch ? 32000 : 20000);
+  const fallbackTimeoutMs = wantSearch ? 22000 : 15000;
 
   // 1) Proveedor Gemini
   if (resolved.provider === 'gemini') {
@@ -316,9 +332,9 @@ async function callLLMJsonDetailed(
     }
 
     const defaultGeminiCandidates = [
-      'gemini-3.8-flash',
-      'gemini-2.5-flash',
       'gemini-2.5-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-3.8-flash',
       'gemini-3.5-flash-lite',
       'gemini-4-hydrogen',
       'gemini-4-argon',
@@ -333,10 +349,19 @@ async function callLLMJsonDetailed(
 
     let lastErr = '';
     let sawRateLimit = false;
+    let sawTimeout = false;
+    let timeoutCount = 0;
+    let hadCandidateFailure = false;
     const rateLimitedModels: string[] = [];
+    const timedOutModels: string[] = [];
     const triedModels = new Set<string>();
 
-    const postGemini = async (mdl: string, withSearch: boolean) => {
+    const postGemini = async (
+      mdl: string,
+      withSearch: boolean,
+      disableThinking: boolean,
+      attemptTimeoutMs: number
+    ) => {
       const url = `${resolved.baseUrl}/models/${mdl}:generateContent?key=${resolved.apiKey}`;
       const promptSuffix = withSearch
         ? '\n\nIMPORTANT: Respond ONLY with a single valid JSON object. No markdown fences, no extra text.'
@@ -346,6 +371,10 @@ async function callLLMJsonDetailed(
       if (!withSearch) {
         // No combinar responseMimeType application/json con googleSearch (evita HTTP 400 en Gemini 2.5)
         generationConfig.responseMimeType = 'application/json';
+      }
+      if (disableThinking && mdl.includes('2.5') && !mdl.includes('lite')) {
+        // Desactivar thinking en Gemini 2.5 para evitar respuestas lentas (>20s) en JSON estructurado
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
       }
 
       const body: Record<string, unknown> = {
@@ -372,16 +401,30 @@ async function callLLMJsonDetailed(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body)
         },
-        timeoutMs
+        attemptTimeoutMs
       );
     };
 
-    const callGeminiModel = async (mdl: string): Promise<LLMCallResult | null> => {
-      let res = await postGemini(mdl, wantSearch);
+    const callGeminiModel = async (
+      mdl: string,
+      attemptTimeoutMs: number
+    ): Promise<LLMCallResult | null> => {
+      const sentThinkingConfig = mdl.includes('2.5') && !mdl.includes('lite');
+      let useSearch = wantSearch;
+      let res = await postGemini(mdl, useSearch, sentThinkingConfig, attemptTimeoutMs);
+
+      // Si algún modelo rechaza thinkingConfig con 400, reintentar sin ese campo
+      if (res.status === 400 && sentThinkingConfig) {
+        res = await postGemini(mdl, useSearch, false, attemptTimeoutMs);
+      }
 
       // Si el modelo o la cuenta rechaza googleSearch (400/403) o agota cuota de búsqueda (429), reintentar el mismo modelo sin tools
-      if (wantSearch && (res.status === 400 || res.status === 403 || res.status === 429)) {
-        res = await postGemini(mdl, false);
+      if (useSearch && (res.status === 400 || res.status === 403 || res.status === 429)) {
+        useSearch = false;
+        res = await postGemini(mdl, false, sentThinkingConfig, attemptTimeoutMs);
+        if (res.status === 400 && sentThinkingConfig) {
+          res = await postGemini(mdl, false, false, attemptTimeoutMs);
+        }
       }
 
       if (res.ok) {
@@ -397,7 +440,7 @@ async function callLLMJsonDetailed(
         const usedWebSearch = Boolean(
           grounding?.groundingChunks?.length || grounding?.webSearchQueries?.length
         );
-        if (!config.model || config.model === 'auto') {
+        if (!config.model || config.model === 'auto' || hadCandidateFailure) {
           saveAIConfig({ ...config, model: mdl });
         }
         return {
@@ -420,16 +463,54 @@ async function callLLMJsonDetailed(
 
     for (const mdl of candidateModels.slice(0, 5)) {
       triedModels.add(mdl);
-      const result = await callGeminiModel(mdl);
-      if (result !== null) return result;
+      const attemptTimeout = timeoutCount > 0 ? fallbackTimeoutMs : timeoutMs;
+      try {
+        const result = await callGeminiModel(mdl, attemptTimeout);
+        if (result !== null) return result;
+        hadCandidateFailure = true;
+      } catch (err: unknown) {
+        if (err instanceof LLMTimeoutError) {
+          sawTimeout = true;
+          hadCandidateFailure = true;
+          timeoutCount++;
+          timedOutModels.push(mdl);
+          lastErr = err.message;
+          if (timeoutCount >= 2) break;
+          continue;
+        }
+        throw err;
+      }
     }
 
     // Descubrimiento dinámico acotado si los modelos iniciales devolvieron 404/429/error
-    const dynamicModels = await fetchAvailableModelsForKey(config);
-    for (const mdl of dynamicModels.filter((m) => !triedModels.has(m)).slice(0, 3)) {
-      triedModels.add(mdl);
-      const result = await callGeminiModel(mdl);
-      if (result !== null) return result;
+    if (timeoutCount < 2) {
+      const dynamicModels = await fetchAvailableModelsForKey(config);
+      for (const mdl of dynamicModels.filter((m) => !triedModels.has(m)).slice(0, 3)) {
+        triedModels.add(mdl);
+        const attemptTimeout = timeoutCount > 0 ? fallbackTimeoutMs : timeoutMs;
+        try {
+          const result = await callGeminiModel(mdl, attemptTimeout);
+          if (result !== null) return result;
+          hadCandidateFailure = true;
+        } catch (err: unknown) {
+          if (err instanceof LLMTimeoutError) {
+            sawTimeout = true;
+            hadCandidateFailure = true;
+            timeoutCount++;
+            timedOutModels.push(mdl);
+            lastErr = err.message;
+            if (timeoutCount >= 2) break;
+            continue;
+          }
+          throw err;
+        }
+      }
+    }
+
+    if (sawTimeout && timedOutModels.length > 0 && !sawRateLimit) {
+      throw new Error(
+        `La IA tardó demasiado en responder (${timedOutModels.join(', ')}). Reinténtalo o elige un modelo más rápido (p. ej. gemini-2.5-flash-lite) en Ajustes IA.`
+      );
     }
 
     if (sawRateLimit) {
@@ -443,11 +524,24 @@ async function callLLMJsonDetailed(
       );
     }
 
+    if (sawTimeout && timedOutModels.length > 0) {
+      throw new Error(
+        `La IA tardó demasiado en responder (${timedOutModels.join(', ')}). Reinténtalo o elige un modelo más rápido (p. ej. gemini-2.5-flash-lite) en Ajustes IA.`
+      );
+    }
+
     throw new Error(`Error de Gemini API: ${lastErr}`);
   }
 
   // 2) Proveedores compatibles con OpenAI (Groq, xAI Grok, OpenAI, OpenRouter)
   // Probar directo el modelo guardado si existe; solo consultar /models en 'auto' o ante fallo de modelo
+  const fastProviderDefault =
+    resolved.provider === 'xai'
+      ? 'grok-3-mini'
+      : resolved.provider === 'openai'
+      ? 'gpt-4o-mini'
+      : 'llama-3.1-8b-instant';
+
   const hasSavedModel = Boolean(config.model && config.model !== 'auto');
   const candidateModels: string[] = [];
 
@@ -459,16 +553,13 @@ async function callLLMJsonDetailed(
   }
 
   if (candidateModels.length === 0) {
-    candidateModels.push(
-      resolved.provider === 'xai'
-        ? 'grok-3-mini'
-        : resolved.provider === 'openai'
-        ? 'gpt-4o-mini'
-        : 'llama-3.1-8b-instant'
-    );
+    candidateModels.push(fastProviderDefault);
   }
 
   let lastErrorText = '';
+  let sawTimeout = false;
+  let timeoutCount = 0;
+  const timedOutModels: string[] = [];
   const tried = new Set<string>();
 
   for (let i = 0; i < candidateModels.length && tried.size < 3; i++) {
@@ -476,25 +567,48 @@ async function callLLMJsonDetailed(
     if (tried.has(modelToTry)) continue;
     tried.add(modelToTry);
 
-    const res = await fetchWithTimeout(
-      `${resolved.baseUrl}/chat/completions`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${resolved.apiKey}`
+    const attemptTimeout = timeoutCount > 0 ? fallbackTimeoutMs : timeoutMs;
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        `${resolved.baseUrl}/chat/completions`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${resolved.apiKey}`
+          },
+          body: JSON.stringify({
+            model: modelToTry,
+            temperature,
+            messages: [
+              { role: 'system', content: systemPrompt + '\nIMPORTANT: Respond ONLY with a valid JSON object. No markdown, no extra text.' },
+              { role: 'user', content: userPrompt }
+            ]
+          })
         },
-        body: JSON.stringify({
-          model: modelToTry,
-          temperature,
-          messages: [
-            { role: 'system', content: systemPrompt + '\nIMPORTANT: Respond ONLY with a valid JSON object. No markdown, no extra text.' },
-            { role: 'user', content: userPrompt }
-          ]
-        })
-      },
-      timeoutMs
-    );
+        attemptTimeout
+      );
+    } catch (err: unknown) {
+      if (err instanceof LLMTimeoutError) {
+        sawTimeout = true;
+        timeoutCount++;
+        timedOutModels.push(modelToTry);
+        lastErrorText = err.message;
+        if (timeoutCount >= 2) break;
+        if (hasSavedModel && i === 0) {
+          const discovered = await fetchAvailableModelsForKey(config);
+          for (const m of discovered) {
+            if (!tried.has(m)) candidateModels.push(m);
+          }
+          if (!tried.has(fastProviderDefault) && !candidateModels.includes(fastProviderDefault)) {
+            candidateModels.push(fastProviderDefault);
+          }
+        }
+        continue;
+      }
+      throw err;
+    }
 
     if (res.ok) {
       const data = await res.json();
@@ -524,6 +638,12 @@ async function callLLMJsonDetailed(
         if (!tried.has(m)) candidateModels.push(m);
       }
     }
+  }
+
+  if (sawTimeout && timedOutModels.length > 0) {
+    throw new Error(
+      `La IA tardó demasiado en responder (${timedOutModels.join(', ')}). Reinténtalo o elige un modelo más rápido (p. ej. ${fastProviderDefault}) en Ajustes IA.`
+    );
   }
 
   throw new Error(`No se pudo completar la petición con ningún modelo disponible: ${lastErrorText}`);
@@ -570,7 +690,7 @@ Return ONLY valid JSON with the shape:
 Special user focus: "${customFocus || 'Mix of Key Word Transformations, Error Correction, Phrasal Verbs, and Cloze'}".
 Make sure acceptedAnswers correspond ONLY to what goes inside the ___ gap (or the corrected phrase), and include both contracted and uncontracted variants.`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
   const list = Array.isArray(parsed.exercises) ? parsed.exercises : [];
 
@@ -700,7 +820,7 @@ ${userText}
 """
 Analyze the text focusing ONLY on real grammar/vocabulary (ignore hyphens, commas, apostrophes, and minor spelling slips).`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   const rawCorrections = Array.isArray(parsed.lineByLineCorrections)
@@ -800,7 +920,7 @@ Return ONLY valid JSON with this structure:
   const usr = `Level: ${level}. Topic/Genre preference: "${topicOrGenre || 'Una historia interesante con giro inesperado en la vida cotidiana, viajes o trabajo'}".
 Ensure there are at least 5 annotations whose "phrase" matches exact substrings inside the paragraphs, and 4 openQuestions that require writing full sentences.`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   return {
@@ -877,7 +997,7 @@ ${storyParagraphs.join('\n\n')}
 Question: "${questionEn}"
 Student's Written Answer: "${userWrittenAnswer}"`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   const rawErrors = Array.isArray(parsed.errorsFound) ? parsed.errorsFound : [];
@@ -936,7 +1056,7 @@ Return ONLY valid JSON:
 
   const usr = `Level: ${level}. Scenario topic: "${customTopic || 'Una situación cotidiana práctica donde tengas que defenderte, negociar o resolver un imprevisto en inglés'}".`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   return {
@@ -1006,7 +1126,7 @@ ${scenario.roleLabel} said: "${scenario.characterSaysEn}"
 Goal: ${scenario.yourGoalEs}
 Student replied: "${userResponseEn}"`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   const rawErrors = Array.isArray(parsed.errorsList) ? parsed.errorsList : [];
@@ -1070,7 +1190,7 @@ Return ONLY valid JSON with this exact structure:
 
   const usr = `Generate ${count} new words for topic: "${topicPrompt}". Make sure phonetic pronunciations are in Spanish syllables with tildes on stressed syllables (e.g. 'nó-ledzh', 'túk', 'uént').`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
   const list = Array.isArray(parsed.words) ? parsed.words : [];
 
@@ -1111,7 +1231,7 @@ Return ONLY valid JSON:
 }`;
 
   const usr = `Word: "${word}". Context in story: "${storySnippet.slice(0, 300)}"`;
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   return {
@@ -1682,7 +1802,7 @@ Return ONLY a valid JSON object:
 }`;
 
   const usr = `Evaluate: "${userAnswerEn}" for question: "${questionEn}" in "${mediaTitle}" (${episodeOrPart})`;
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   return {
@@ -1773,7 +1893,7 @@ ${userText}
 """
 Check every single word for spelling errors and grammar errors.`;
 
-  const jsonStr = await callLLMJson(sys, usr, config);
+  const jsonStr = await callLLMJson(sys, usr, config, { timeoutMs: 20000 });
   const parsed = JSON.parse(jsonStr);
 
   const spellingMistakes = (Array.isArray(parsed.spellingMistakes) ? parsed.spellingMistakes : [])
