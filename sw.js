@@ -1,4 +1,4 @@
-const CACHE_NAME = 'uk-street-v28';
+const CACHE_NAME = 'uk-street-v29';
 const NAV_TIMEOUT_MS = 3000;
 
 self.addEventListener('install', (event) => {
